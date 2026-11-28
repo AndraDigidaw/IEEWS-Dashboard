@@ -25,6 +25,8 @@ const wss = new WebSocketServer({ server })
 
 // Latest sensor reading
 let latestReading = null
+const latestTelemetryByNode = new Map()
+const MAX_TELEMETRY_NODES = 32
 
 // Packet counter, printed every 5 seconds to help debug the hardware link
 let packetsSinceLastLog = 0
@@ -46,6 +48,60 @@ app.get('/api/health', (req, res) => {
     message: 'IEEWS Backend is running',
     timestamp: new Date().toISOString(),
   })
+})
+
+function validTelemetry(body) {
+  if (!body || body.version !== 1 || !Number.isInteger(body.seq) || body.seq < 0 ||
+      !Number.isInteger(body.uptime_ms) || body.uptime_ms < 0) return false
+  const outer = body.type === 'outer_telemetry' && body.role === 'OUTER'
+  const inner = body.type === 'inner_status' && body.role === 'INNER'
+  if ((!outer && !inner) || typeof body.node_id !== 'string' ||
+      !/^[A-Za-z0-9_-]{1,32}$/.test(body.node_id) ||
+      !body.status || typeof body.status !== 'object' || Array.isArray(body.status)) return false
+
+  if (body.seismic === null) return !outer || body.status.sensor_ok === false
+  const seismic = body.seismic
+  if (!seismic || typeof seismic !== 'object' || Array.isArray(seismic)) return false
+  const axes = [seismic.acc_x_g, seismic.acc_y_g, seismic.acc_z_g]
+  return axes.every((value) => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= MAX_ABS_G) &&
+    typeof seismic.pga_g === 'number' && Number.isFinite(seismic.pga_g) && seismic.pga_g >= 0 &&
+    typeof seismic.sta_lta === 'number' && Number.isFinite(seismic.sta_lta) && seismic.sta_lta >= 0
+}
+
+function broadcast(packet) {
+  const serialized = JSON.stringify(packet)
+  wss.clients.forEach((client) => {
+    if (client.readyState === 1) client.send(serialized)
+  })
+}
+
+// Versioned gateway telemetry retains a separate latest record for each node.
+app.post('/api/telemetry', (req, res) => {
+  if (API_TOKEN && req.get('x-api-key') !== API_TOKEN) {
+    return res.status(401).json({ status: 'ERROR', message: 'Unauthorized' })
+  }
+  if (!validTelemetry(req.body)) {
+    return res.status(400).json({ status: 'ERROR', message: 'Invalid telemetry frame' })
+  }
+
+  const received = {
+    ...req.body,
+    source: req.body.source === 'SIMULATOR' ? 'SIMULATOR' : 'HARDWARE',
+    received_at: new Date().toISOString(),
+  }
+  latestTelemetryByNode.delete(received.node_id)
+  latestTelemetryByNode.set(received.node_id, received)
+  while (latestTelemetryByNode.size > MAX_TELEMETRY_NODES) {
+    latestTelemetryByNode.delete(latestTelemetryByNode.keys().next().value)
+  }
+  packetsSinceLastLog += 1
+  lastNodeId = received.node_id
+  broadcast({ type: 'NODE_TELEMETRY', data: received })
+  res.json({ status: 'SUCCESS', message: 'Telemetry received', data: received })
+})
+
+app.get('/api/telemetry', (req, res) => {
+  res.json({ status: 'OK', data: [...latestTelemetryByNode.values()] })
 })
 
 // Receive sensor data
@@ -134,6 +190,13 @@ wss.on('connection', (ws) => {
     ws.send(JSON.stringify({
       type: 'SENSOR_DATA',
       data: latestReading,
+    }))
+  }
+
+  if (latestTelemetryByNode.size > 0) {
+    ws.send(JSON.stringify({
+      type: 'NODE_TELEMETRY_SNAPSHOT',
+      data: [...latestTelemetryByNode.values()],
     }))
   }
 

@@ -1,5 +1,5 @@
 import ieewsLogo from "./assets/ieews-logo-symbol.png";
-import { useState, useCallback, useRef } from 'react'
+import { useState, useCallback, useRef, useEffect } from 'react'
 import './App.css'
 import AccelerationChart from './assets/components/AccelerationChart'
 import SimulationTestMode from './SimulationTestMode'
@@ -95,6 +95,13 @@ const determineAlertLevel = (pga) => {
 
 function App() {
   const [activePage, setActivePage] = useState('Overview')
+  const [nodeTelemetry, setNodeTelemetry] = useState({})
+  const [, setStatusClock] = useState(Date.now())
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setStatusClock(Date.now()), 2000)
+    return () => window.clearInterval(timer)
+  }, [])
 
   // SENSOR DATA
   const [sensorReading, setSensorReading] = useState({
@@ -184,6 +191,12 @@ function App() {
   // LIVE SENSOR DATA (called by useSensorStream for every packet)
   const handleDataUpdate = useCallback(
     (reading) => {
+      if (reading?.streamType === 'NODE_TELEMETRY' && reading.node_id) {
+        setNodeTelemetry((previous) => ({ ...previous, [reading.node_id]: reading }))
+      }
+      if (reading?.hasSeismic === false ||
+          (reading?.streamType === 'NODE_TELEMETRY' && reading.role !== 'OUTER')) return
+
       // Normalize incoming sensor values and reject invalid PGA values.
       const xValue = Number(reading?.x)
       const yValue = Number(reading?.y)
@@ -216,6 +229,10 @@ function App() {
         peakPga: Math.max(previous.peakPga, pga),
         time: reading?.time || new Date().toLocaleTimeString(),
       }))
+
+      // Sparse node telemetry is for monitoring; only the legacy sensor stream
+      // keeps the dashboard's existing local threshold demo behavior.
+      if (reading?.streamType === 'NODE_TELEMETRY') return
 
       const detectedLevel = determineAlertLevel(pga)
       const confirmedLevel = currentAlertLevel.current
@@ -492,6 +509,7 @@ function App() {
   )
 
   // NODE STATUS PAGE
+  const nodes = Object.values(nodeTelemetry).sort((a, b) => a.role.localeCompare(b.role) || a.node_id.localeCompare(b.node_id))
   const nodeStatusPage = (
     <>
       <div className="welcome">
@@ -499,80 +517,52 @@ function App() {
           <h2>Node Status</h2>
           <p>Monitoring communication and hardware conditions</p>
         </div>
-        <span className="demo-tag">SIMULATED STATUS</span>
+        <span className="demo-tag">LIVE TELEMETRY</span>
       </div>
 
-      <div className="stats-grid">
-        <div className="stat-card">
-          <p>OUTER NODE</p>
-          <h2 className="online">DEMO ONLINE</h2>
-          <small>Transmitter · ESP32</small>
+      {nodes.length === 0 ? (
+        <div className="panel empty-history">Waiting for node telemetry from the gateway. No node is assumed healthy while data is missing.</div>
+      ) : (
+        <div className="node-grid">
+          {nodes.map((node) => {
+            const receivedAt = new Date(node.received_at || node.time).getTime()
+            const ageMs = Number.isFinite(receivedAt) ? Math.max(0, Date.now() - receivedAt) : Infinity
+            const connection = ageMs < 15000 ? 'ONLINE' : 'STALE / OFFLINE'
+            const seismic = node.seismic
+            const status = node.status || {}
+            const value = (number, digits = 3) => Number.isFinite(Number(number)) ? Number(number).toFixed(digits) : '—'
+            return (
+              <div className="panel node-card" key={node.node_id}>
+                <div className="panel-header">
+                  <div>
+                    <h3>{node.node_id}</h3>
+                    <p>{node.role === 'INNER' ? 'Inner Node · LoRa receiver / local controller' : 'Outer Node · seismic sensor / LoRa transmitter'}</p>
+                  </div>
+                  <span className={`event-badge ${connection === 'ONLINE' ? 'normal' : 'warning'}`}>{connection}</span>
+                </div>
+                <div className="node-details">
+                  <div><span>Role / source</span><strong>{node.role} / {node.source || 'UNKNOWN'}</strong></div>
+                  <div><span>Last gateway update</span><strong>{ageMs === Infinity ? 'Unknown' : `${Math.floor(ageMs / 1000)}s ago`}</strong></div>
+                  <div><span>Sequence / uptime</span><strong>{node.seq} / {Math.floor((node.uptime_ms || 0) / 1000)}s</strong></div>
+                  <div><span>Acceleration X / Y / Z</span><strong>{seismic ? `${value(seismic.acc_x_g)} / ${value(seismic.acc_y_g)} / ${value(seismic.acc_z_g)} g` : 'Unavailable'}</strong></div>
+                  <div><span>PGA / STA:LTA</span><strong>{seismic ? `${value(seismic.pga_g)} g / ${value(seismic.sta_lta, 2)}` : 'Unavailable'}</strong></div>
+                  <div><span>Battery</span><strong>{node.power?.battery_mv == null ? 'Unavailable' : `${value(node.power.battery_mv, 0)} mV`}</strong></div>
+                  <div><span>Sensor / LoRa</span><strong>{status.sensor_ok == null ? 'Unknown' : status.sensor_ok ? 'OK' : 'Fault'} / {status.radio_ok == null ? 'Unknown' : status.radio_ok ? 'OK' : 'Fault'}</strong></div>
+                  <div><span>Alert / system</span><strong>{status.alert_active == null ? 'Unknown' : status.alert_active ? 'ACTIVE' : 'Clear'} / {status.system_state || 'Unknown'}</strong></div>
+                  <div><span>Outputs commanded</span><strong>{Object.entries(status.outputs || {}).map(([name, active]) => `${name}: ${active ? 'ON' : 'OFF'}`).join(', ') || 'Unavailable'}</strong></div>
+                  <div><span>LoRa RSSI</span><strong>{node.communication?.rssi_dbm == null ? 'Unavailable' : `${node.communication.rssi_dbm} dBm`}</strong></div>
+                </div>
+              </div>
+            )
+          })}
         </div>
-
-        <div className="stat-card">
-          <p>INNER NODE</p>
-          <h2 className="online">DEMO ONLINE</h2>
-          <small>Receiver · ESP32</small>
-        </div>
-
-        <div className="stat-card">
-          <p>COMMUNICATION</p>
-          <h2>LoRa E220</h2>
-          <small>Outer to Inner Node</small>
-        </div>
-
-        <div className="stat-card">
-          <p>NETWORK</p>
-          <h2>Wi-Fi</h2>
-          <small>Inner Node to Dashboard</small>
-        </div>
-      </div>
-
-      <div className="node-grid">
-        <div className="panel node-card">
-          <div className="panel-header">
-            <div>
-              <h3>Outer Node</h3>
-              <p>Seismic sensor transmitter</p>
-            </div>
-            <span className="event-badge normal">DEMO</span>
-          </div>
-
-          <div className="node-details">
-            <div><span>Microcontroller</span><strong>ESP32</strong></div>
-            <div><span>Accelerometer</span><strong>ADXL345</strong></div>
-            <div><span>Communication</span><strong>LoRa E220 TX</strong></div>
-            <div><span>Power Source</span><strong>Solar + Battery</strong></div>
-            <div><span>Battery Voltage</span><strong>Awaiting hardware</strong></div>
-            <div><span>Last Transmission</span><strong>Awaiting hardware</strong></div>
-          </div>
-        </div>
-
-        <div className="panel node-card">
-          <div className="panel-header">
-            <div>
-              <h3>Inner Node</h3>
-              <p>Receiver and gateway</p>
-            </div>
-            <span className="event-badge normal">DEMO</span>
-          </div>
-
-          <div className="node-details">
-            <div><span>Microcontroller</span><strong>ESP32</strong></div>
-            <div><span>Communication</span><strong>LoRa E220 RX</strong></div>
-            <div><span>Network</span><strong>Wi-Fi</strong></div>
-            <div><span>Backend Connection</span><strong>{connectionStatus}</strong></div>
-            <div><span>Battery Voltage</span><strong>Awaiting hardware</strong></div>
-            <div><span>Last Received Packet</span><strong>{sensorReading.time}</strong></div>
-          </div>
-        </div>
-      </div>
+      )}
 
       <div className="panel history-panel">
         <div className="panel-header">
           <div>
             <h3>Communication Architecture</h3>
-            <p>IEEWS wireless communication path</p>
+            <p>Outer → Inner over LoRa; Inner → Gateway over UART; Gateway → backend over Wi-Fi</p>
           </div>
         </div>
 
@@ -589,17 +579,27 @@ function App() {
 
           <div className="flow-node">
             <strong>INNER NODE</strong>
-            <small>ESP32 Receiver</small>
+            <small>ESP32 Receiver / controller</small>
           </div>
 
           <div className="flow-link">
-            <span>Wi-Fi</span>
+            <span>UART 115200</span>
+            <div>→</div>
+          </div>
+
+          <div className="flow-node">
+            <strong>WEB GATEWAY</strong>
+            <small>ESP32 · Wi-Fi + HTTP</small>
+          </div>
+
+          <div className="flow-link">
+            <span>HTTP / WebSocket</span>
             <div>→</div>
           </div>
 
           <div className="flow-node">
             <strong>DASHBOARD</strong>
-            <small>Node.js + React</small>
+            <small>Backend + React</small>
           </div>
         </div>
       </div>
@@ -1048,7 +1048,7 @@ function App() {
 
           <div className="system-status">
             <span className="status-dot"></span>
-            DEMO MODE · {connectionStatus}
+            SYSTEM LINK · {connectionStatus}
           </div>
         </header>
 

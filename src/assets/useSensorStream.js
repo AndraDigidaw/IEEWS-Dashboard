@@ -57,36 +57,50 @@ export default function useSensorStream(onReading) {
       ws.onmessage = (message) => {
         try {
           const packet = JSON.parse(message.data)
-          if (packet.type !== 'SENSOR_DATA') return
+          const dispatchTelemetry = (data) => {
+            const seismic = data.seismic
+            const legacy = packet.type === 'SENSOR_DATA'
+            const x = Number(legacy ? data.x : seismic?.acc_x_g)
+            const y = Number(legacy ? data.y : seismic?.acc_y_g)
+            const z = Number(legacy ? data.z : seismic?.acc_z_g)
+            const pga = Number(legacy ? data.pga : seismic?.pga_g)
+            const hasSeismic = [x, y, z, pga].every(Number.isFinite)
+            if (legacy && !hasSeismic) return
 
-          const r = packet.data
-          const x = Number(r.x)
-          const y = Number(r.y)
-          const z = Number(r.z)
-          const pga = Number(r.pga)
-          if (![x, y, z, pga].every(Number.isFinite)) return
+            const timestamp = data.received_at || data.timestamp
+            const ts = timestamp ? new Date(timestamp) : new Date()
+            const time = Number.isNaN(ts.getTime())
+              ? new Date().toLocaleTimeString()
+              : ts.toLocaleTimeString()
 
-          const ts = r.timestamp ? new Date(r.timestamp) : new Date()
-          const time = Number.isNaN(ts.getTime())
-            ? new Date().toLocaleTimeString()
-            : ts.toLocaleTimeString()
+            if (hasSeismic) {
+              setHistory((prev) => ({
+                labels: [...prev.labels.slice(1), time],
+                x: [...prev.x.slice(1), x],
+                y: [...prev.y.slice(1), y],
+                z: [...prev.z.slice(1), z],
+              }))
+            }
 
-          setHistory((prev) => ({
-            labels: [...prev.labels.slice(1), time],
-            x: [...prev.x.slice(1), x],
-            y: [...prev.y.slice(1), y],
-            z: [...prev.z.slice(1), z],
-          }))
+            onReadingRef.current?.({
+              ...data,
+              streamType: legacy ? 'SENSOR_DATA' : 'NODE_TELEMETRY',
+              node_id: data.node_id,
+              source: data.source,
+              x,
+              y,
+              z,
+              pga,
+              time,
+              hasSeismic,
+            })
+          }
 
-          onReadingRef.current?.({
-            node_id: r.node_id,
-            source: r.source,
-            x,
-            y,
-            z,
-            pga,
-            time,
-          })
+          if (packet.type === 'SENSOR_DATA') dispatchTelemetry(packet.data)
+          else if (packet.type === 'NODE_TELEMETRY') dispatchTelemetry(packet.data)
+          else if (packet.type === 'NODE_TELEMETRY_SNAPSHOT' && Array.isArray(packet.data)) {
+            packet.data.forEach(dispatchTelemetry)
+          }
         } catch (error) {
           console.error('Invalid WebSocket message:', error)
         }
