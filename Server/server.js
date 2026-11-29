@@ -2,7 +2,8 @@ import express from 'express'
 import cors from 'cors'
 import { createServer } from 'http'
 import { WebSocketServer } from 'ws'
-import { readTelemetry, saveTelemetry } from './telemetryStore.js'
+import { pruneTelemetry, readSettings, readTelemetry, saveSettings, saveTelemetry } from './telemetryStore.js'
+import { DEFAULT_SETTINGS, validateSettings } from '../shared/dashboardSettings.js'
 
 const app = express()
 const server = createServer(app)
@@ -13,6 +14,8 @@ const PORT = 3000
 // in the "x-api-key" header. Leave it unset while testing with the simulator.
 //   Run with:  IEEWS_TOKEN=rahasia123 node server/server.js
 const API_TOKEN = process.env.IEEWS_TOKEN || ''
+const ADMIN_TOKEN = process.env.IEEWS_ADMIN_TOKEN || ''
+let settings = { ...DEFAULT_SETTINGS, ...readSettings() }
 
 // Reject impossible values (ADXL345 max range is +-16 g).
 const MAX_ABS_G = 16
@@ -20,6 +23,35 @@ const MAX_ABS_G = 16
 // Middleware
 app.use(cors())
 app.use(express.json())
+
+app.get('/api/settings', (req, res) => {
+  res.set('Cache-Control', 'no-store').json(settings)
+})
+
+app.put('/api/settings', (req, res) => {
+  if (!ADMIN_TOKEN) return res.status(503).json({ message: 'Set IEEWS_ADMIN_TOKEN on the backend to enable editing.' })
+  if (req.get('x-admin-key') !== ADMIN_TOKEN) return res.status(401).json({ message: 'Invalid admin key.' })
+  const error = validateSettings(req.body)
+  if (error) return res.status(400).json({ message: error })
+  const updated = Object.fromEntries(Object.keys(DEFAULT_SETTINGS).map((key) => [key, req.body[key]]))
+  updated.nodes = updated.nodes.map(({ id, name, role, lat, lng, expectedSeconds }) => ({
+    id, name, role, lat, lng, expectedSeconds: expectedSeconds ?? null,
+  }))
+  saveSettings(updated)
+  settings = updated
+  broadcast({ type: 'DASHBOARD_SETTINGS', data: settings })
+  res.json(settings)
+})
+
+setInterval(() => {
+  if (settings.retentionDays === 0) return
+  const cutoff = new Date(Date.now() - settings.retentionDays * 86400000).toISOString()
+  try {
+    pruneTelemetry(cutoff)
+  } catch (error) {
+    console.error('Telemetry retention cleanup failed:', error.message)
+  }
+}, 60000)
 
 // WebSocket server
 const wss = new WebSocketServer({ server })
@@ -203,6 +235,7 @@ app.get('/api/sensor', (req, res) => {
 
 // WebSocket connection
 wss.on('connection', (ws) => {
+  ws.send(JSON.stringify({ type: 'DASHBOARD_SETTINGS', data: settings }))
   console.log('Dashboard connected via WebSocket')
 
   if (latestReading) {

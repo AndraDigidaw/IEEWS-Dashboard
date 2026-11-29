@@ -6,6 +6,9 @@ import SimulationTestMode from './SimulationTestMode'
 import SeismicMap from './assets/components/SeismicMap'
 import useSensorStream from './assets/useSensorStream'
 import TelemetryHistory from './assets/components/TelemetryHistory'
+import SystemSettings from './assets/components/SystemSettings'
+import { apiUrl } from './assets/apiUrl'
+import { DEFAULT_SETTINGS, telemetryStatus } from '../shared/dashboardSettings'
 
 const ALERT_LEVELS = {
   NORMAL: {
@@ -34,29 +37,7 @@ const ALERT_LEVELS = {
   },
 }
 
-const THRESHOLDS = {
-  elevated: 0.05,
-  warning: 0.10,
-  critical: 0.20,
-}
-
 const REQUIRED_SAMPLES = 5
-
-const DEFAULT_SETTINGS = {
-  systemName: 'IEEWS',
-  projectName: 'Integrated Earthquake Early Warning System',
-  location: 'Not configured',
-  elevated: '0.05',
-  warning: '0.10',
-  critical: '0.20',
-  samplingInterval: '100',
-  sensor: 'ADXL345',
-  measurementUnit: 'g',
-  loraModel: 'E220',
-  loraRole: 'UART communication',
-  networkType: 'Wi-Fi',
-  networkMode: 'Local hotspot',
-}
 
 const menuItems = [
   { label: 'Overview', icon: '⌂' },
@@ -87,10 +68,10 @@ const estimateMmi = (pga) => {
 }
 
 // ALERT CLASSIFICATION
-const determineAlertLevel = (pga) => {
-  if (pga >= THRESHOLDS.critical) return 'CRITICAL'
-  if (pga >= THRESHOLDS.warning) return 'WARNING'
-  if (pga >= THRESHOLDS.elevated) return 'ELEVATED'
+const determineAlertLevel = (pga, thresholds) => {
+  if (pga >= thresholds.critical) return 'CRITICAL'
+  if (pga >= thresholds.warning) return 'WARNING'
+  if (pga >= thresholds.elevated) return 'ELEVATED'
   return 'NORMAL'
 }
 
@@ -134,48 +115,32 @@ function App() {
   const [eventFilter, setEventFilter] = useState('ALL')
   const [eventSearch, setEventSearch] = useState('')
 
-  // SYSTEM SETTINGS (frontend prototype)
   const [settings, setSettings] = useState(DEFAULT_SETTINGS)
-  const [settingsSaved, setSettingsSaved] = useState(false)
+  const [settingsError, setSettingsError] = useState('')
+  const [settingsLoaded, setSettingsLoaded] = useState(false)
+  const applySettings = useCallback((saved) => {
+    setSettings(saved)
+    setSettingsLoaded(true)
+    setSettingsError('')
+  }, [])
 
-  const updateSetting = (field, value) => {
-    setSettings((previous) => ({ ...previous, [field]: value }))
-    setSettingsSaved(false)
-  }
-
-  const saveSettings = () => {
-    const elevated = Number(settings.elevated)
-    const warning = Number(settings.warning)
-    const critical = Number(settings.critical)
-
-    if (
-      !Number.isFinite(elevated) ||
-      !Number.isFinite(warning) ||
-      !Number.isFinite(critical) ||
-      elevated < 0 ||
-      warning <= elevated ||
-      critical <= warning
-    ) {
-      window.alert(
-        'Invalid PGA thresholds. Make sure 0 ≤ Elevated < Warning < Critical.'
-      )
-      return
+  useEffect(() => {
+    const controller = new AbortController()
+    async function loadSettings() {
+      try {
+        const response = await fetch(apiUrl('/api/settings'), { signal: controller.signal })
+        if (!response.ok) throw new Error(`HTTP ${response.status}`)
+        const saved = await response.json()
+        if (!controller.signal.aborted) {
+          applySettings(saved)
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) setSettingsError(`Could not load saved settings. ${error.message}`)
+      }
     }
-
-    // Apply the edited thresholds to the running dashboard session.
-    THRESHOLDS.elevated = elevated
-    THRESHOLDS.warning = warning
-    THRESHOLDS.critical = critical
-    setSettingsSaved(true)
-  }
-
-  const resetSettings = () => {
-    setSettings(DEFAULT_SETTINGS)
-    THRESHOLDS.elevated = Number(DEFAULT_SETTINGS.elevated)
-    THRESHOLDS.warning = Number(DEFAULT_SETTINGS.warning)
-    THRESHOLDS.critical = Number(DEFAULT_SETTINGS.critical)
-    setSettingsSaved(false)
-  }
+    loadSettings()
+    return () => controller.abort()
+  }, [applySettings])
 
   const addEvent = useCallback((level, pga, source = 'SIMULATION') => {
     const event = {
@@ -235,7 +200,7 @@ function App() {
       // keeps the dashboard's existing local threshold demo behavior.
       if (reading?.streamType === 'NODE_TELEMETRY') return
 
-      const detectedLevel = determineAlertLevel(pga)
+      const detectedLevel = determineAlertLevel(pga, settings)
       const confirmedLevel = currentAlertLevel.current
 
       // If the reading returns to the confirmed level, cancel any pending transition.
@@ -282,11 +247,11 @@ function App() {
         setPendingAlertInfo(null)
       }
     },
-    [addEvent]
+    [addEvent, settings]
   )
 
   // WEBSOCKET CONNECTION (runs on every page, not only the chart pages)
-  const { history, connectionStatus } = useSensorStream(handleDataUpdate)
+  const { history, connectionStatus } = useSensorStream(handleDataUpdate, applySettings)
 
   // SIMULATION INTEGRATION
   const handleSimulationTest = useCallback(
@@ -313,7 +278,7 @@ function App() {
         peakPga: Math.max(previous.peakPga, pga),
       }))
 
-      const detectedLevel = determineAlertLevel(pga)
+      const detectedLevel = determineAlertLevel(pga, settings)
 
       // Simulation tests apply immediately; live readings use sample confirmation.
       currentAlertLevel.current = detectedLevel
@@ -328,7 +293,7 @@ function App() {
 
       addEvent(detectedLevel, pga, 'SIMULATION')
     },
-    [addEvent]
+    [addEvent, settings]
   )
 
   // SHARED ALERT PANEL
@@ -510,7 +475,12 @@ function App() {
   )
 
   // NODE STATUS PAGE
-  const nodes = Object.values(nodeTelemetry).sort((a, b) => a.role.localeCompare(b.role) || a.node_id.localeCompare(b.node_id))
+  const configuredNodes = settings.nodes.map((entry) => ({
+    ...entry, node_id: entry.id, ...nodeTelemetry[entry.id],
+  }))
+  const nodes = [...configuredNodes, ...Object.values(nodeTelemetry).filter(
+    (node) => !settings.nodes.some((entry) => entry.id === node.node_id),
+  )].sort((a, b) => a.role.localeCompare(b.role) || a.node_id.localeCompare(b.node_id))
   const nodeStatusPage = (
     <>
       <div className="welcome">
@@ -528,7 +498,7 @@ function App() {
           {nodes.map((node) => {
             const receivedAt = new Date(node.received_at || node.time).getTime()
             const ageMs = Number.isFinite(receivedAt) ? Math.max(0, Date.now() - receivedAt) : Infinity
-            const connection = ageMs < 15000 ? 'ONLINE' : 'STALE / OFFLINE'
+            const connection = telemetryStatus(node.received_at, settings.staleSeconds, node.expectedSeconds)
             const seismic = node.seismic
             const status = node.status || {}
             const link = node.communication
@@ -541,24 +511,25 @@ function App() {
               <div className="panel node-card" key={node.node_id}>
                 <div className="panel-header">
                   <div>
-                    <h3>{node.node_id}</h3>
+                    <h3>{node.name || node.node_id}</h3>
                     <p>{node.role === 'INNER' ? 'Inner Node · LoRa receiver / local controller' : 'Outer Node · seismic sensor / LoRa transmitter'}</p>
                   </div>
-                  <span className={`event-badge ${connection === 'ONLINE' ? 'normal' : 'warning'}`}>{connection}</span>
+                  <span className={`event-badge ${connection === 'Online' ? 'normal' : 'warning'}`}>{connection}</span>
                 </div>
                 <div className="node-details">
-                  <div><span>Role / source</span><strong>{node.role} / {node.source || 'UNKNOWN'}</strong></div>
+                  <div><span>Role / source</span><strong>{node.node_id} / {node.role} / {node.source || 'UNKNOWN'}</strong></div>
                   <div><span>Last gateway update</span><strong>{ageMs === Infinity ? 'Unknown' : `${Math.floor(ageMs / 1000)}s ago`}</strong></div>
-                  <div><span>Sequence / uptime</span><strong>{node.seq} / {Math.floor((node.uptime_ms || 0) / 1000)}s</strong></div>
+                  <div><span>Sequence / uptime</span><strong>{node.received_at ? `${node.seq} / ${Math.floor(node.uptime_ms / 1000)}s` : 'Unavailable'}</strong></div>
                   <div><span>Acceleration X / Y / Z</span><strong>{seismic ? `${value(seismic.acc_x_g)} / ${value(seismic.acc_y_g)} / ${value(seismic.acc_z_g)} g` : 'Unavailable'}</strong></div>
                   <div><span>PGA / STA:LTA</span><strong>{seismic ? `${value(seismic.pga_g)} g / ${value(seismic.sta_lta, 2)}` : 'Unavailable'}</strong></div>
+                  <div><span>Dashboard PGA classification</span><strong>{seismic ? determineAlertLevel(seismic.pga_g, settings) : 'Unavailable'}</strong></div>
                   <div><span>Battery</span><strong>{node.power?.battery_mv == null ? 'Unavailable' : `${value(node.power.battery_mv, 0)} mV`}</strong></div>
                   <div><span>Sensor / LoRa</span><strong>{status.sensor_ok == null ? 'Unknown' : status.sensor_ok ? 'OK' : 'Fault'} / {status.radio_ok == null ? 'Unknown' : status.radio_ok ? 'OK' : 'Fault'}</strong></div>
                   <div><span>Alert / system</span><strong>{status.alert_active == null ? 'Unknown' : status.alert_active ? 'ACTIVE' : 'Clear'} / {status.system_state || 'Unknown'}</strong></div>
                   <div><span>Outputs commanded</span><strong>{Object.entries(status.outputs || {}).map(([name, active]) => `${name}: ${active ? 'ON' : 'OFF'}`).join(', ') || 'Unavailable'}</strong></div>
                   {node.role === 'OUTER' && <>
-                    <div><span>LoRa RSSI (last packet)</span><strong>{Number.isFinite(link?.rssi_dbm) ? `${link.rssi_dbm} dBm` : 'Unavailable'}</strong></div>
-                    <div><span>LoRa telemetry delivery</span><strong>{hasDelivery ? `${(100 * received / (received + missing)).toFixed(1)}%` : 'Awaiting packet counts'}</strong></div>
+                    <div><span>LoRa RSSI (last packet)</span><strong>{Number.isFinite(link?.rssi_dbm) ? `${link.rssi_dbm} dBm${link.rssi_dbm < settings.weakRssi ? ' (weak)' : ''}` : 'Unavailable'}</strong></div>
+                    <div><span>LoRa telemetry delivery</span><strong>{hasDelivery ? `${(100 * received / (received + missing)).toFixed(1)}%${100 * received / (received + missing) < settings.lowDelivery ? ' (low)' : ''}` : 'Awaiting packet counts'}</strong></div>
                     <div><span>Received / inferred missing</span><strong>{Number.isSafeInteger(received) && received > 0 ? `${received} / ${missing}` : 'Unavailable'}</strong></div>
                   </>}
                 </div>
@@ -781,8 +752,9 @@ function App() {
       case 'Seismic Map':
         return (
           <SeismicMap
-            sensorReading={sensorReading}
-            alertState={alertState}
+            locations={settings.nodes}
+            telemetry={nodeTelemetry}
+            staleSeconds={settings.staleSeconds}
           />
         )
 
@@ -795,187 +767,9 @@ function App() {
       case 'System Settings':
         return (
           <>
-            <div className="welcome">
-              <div>
-                <h2>System Settings</h2>
-                <p>Configure IEEWS dashboard and monitoring parameters</p>
-              </div>
-              <span className="demo-tag">LOCAL CONFIGURATION</span>
-            </div>
-
-            <div className="settings-notice">
-              These settings currently apply to this dashboard prototype only.
-              They do not configure the ESP32 or LoRa E220 hardware yet.
-            </div>
-
-            <div className="settings-grid">
-              <div className="panel settings-panel">
-                <div className="panel-header">
-                  <div>
-                    <h3>General Settings</h3>
-                    <p>System identification</p>
-                  </div>
-                  <span className="settings-section-number">01</span>
-                </div>
-
-                <div className="settings-fields">
-                  <label className="settings-field">
-                    <span>System Name</span>
-                    <input
-                      value={settings.systemName}
-                      onChange={(e) => updateSetting('systemName', e.target.value)}
-                      placeholder="Enter system name"
-                    />
-                  </label>
-                  <label className="settings-field">
-                    <span>Project Name</span>
-                    <input
-                      value={settings.projectName}
-                      onChange={(e) => updateSetting('projectName', e.target.value)}
-                      placeholder="Enter project name"
-                    />
-                  </label>
-                  <label className="settings-field">
-                    <span>Deployment Location</span>
-                    <input
-                      value={settings.location}
-                      onChange={(e) => updateSetting('location', e.target.value)}
-                      placeholder="e.g. Building / test site"
-                    />
-                  </label>
-                </div>
-              </div>
-
-              <div className="panel settings-panel">
-                <div className="panel-header">
-                  <div>
-                    <h3>Alert Thresholds</h3>
-                    <p>Peak Ground Acceleration (PGA)</p>
-                  </div>
-                  <span className="settings-section-number">02</span>
-                </div>
-
-                <div className="settings-fields">
-                  <label className="settings-field">
-                    <span>Elevated threshold (g)</span>
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.001"
-                      value={settings.elevated}
-                      onChange={(e) => updateSetting('elevated', e.target.value)}
-                    />
-                  </label>
-                  <label className="settings-field">
-                    <span>Warning threshold (g)</span>
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.001"
-                      value={settings.warning}
-                      onChange={(e) => updateSetting('warning', e.target.value)}
-                    />
-                  </label>
-                  <label className="settings-field">
-                    <span>Critical threshold (g)</span>
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.001"
-                      value={settings.critical}
-                      onChange={(e) => updateSetting('critical', e.target.value)}
-                    />
-                  </label>
-                  <p className="settings-help">
-                    Required order: 0 ≤ Elevated &lt; Warning &lt; Critical.
-                  </p>
-                </div>
-              </div>
-
-              <div className="panel settings-panel">
-                <div className="panel-header">
-                  <div>
-                    <h3>Sensor Configuration</h3>
-                    <p>Outer Node measurement settings</p>
-                  </div>
-                  <span className="settings-section-number">03</span>
-                </div>
-
-                <div className="settings-fields">
-                  <label className="settings-field">
-                    <span>Accelerometer</span>
-                    <input value={settings.sensor} readOnly />
-                  </label>
-                  <label className="settings-field">
-                    <span>Sampling interval (ms)</span>
-                    <input
-                      type="number"
-                      min="1"
-                      step="1"
-                      value={settings.samplingInterval}
-                      onChange={(e) => updateSetting('samplingInterval', e.target.value)}
-                    />
-                  </label>
-                  <label className="settings-field">
-                    <span>Measurement unit</span>
-                    <input value={settings.measurementUnit} readOnly />
-                  </label>
-                  <p className="settings-help">
-                    Sensor model and unit are informational in this prototype.
-                  </p>
-                </div>
-              </div>
-
-              <div className="panel settings-panel">
-                <div className="panel-header">
-                  <div>
-                    <h3>Communication Settings</h3>
-                    <p>Wireless link configuration</p>
-                  </div>
-                  <span className="settings-section-number">04</span>
-                </div>
-
-                <div className="settings-fields">
-                  <label className="settings-field">
-                    <span>LoRa Module</span>
-                    <input value={settings.loraModel} readOnly />
-                  </label>
-                  <label className="settings-field">
-                    <span>LoRa Interface</span>
-                    <input value={settings.loraRole} readOnly />
-                  </label>
-                  <label className="settings-field">
-                    <span>Network Type</span>
-                    <input value={settings.networkType} readOnly />
-                  </label>
-                  <label className="settings-field">
-                    <span>Network Mode</span>
-                    <input value={settings.networkMode} readOnly />
-                  </label>
-                  <p className="settings-help">
-                    Communication values will be connected to the Inner Node firmware later.
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            <div className="settings-actions">
-              <div>
-                {settingsSaved ? (
-                  <span className="settings-saved">Settings applied to this session.</span>
-                ) : (
-                  <span className="settings-unsaved">Changes are not applied yet.</span>
-                )}
-              </div>
-              <div className="settings-action-buttons">
-                <button className="settings-reset-button" onClick={resetSettings}>
-                  Reset Defaults
-                </button>
-                <button className="settings-save-button" onClick={saveSettings}>
-                  Apply Settings
-                </button>
-              </div>
-            </div>
+            <div className="welcome"><h2>System Settings</h2></div>
+            {settingsError && <p role="alert">{settingsError}</p>}
+            {settingsLoaded && <SystemSettings settings={settings} onSave={applySettings} />}
           </>
         )
 
@@ -995,7 +789,7 @@ function App() {
             className="brand-logo"
           />
           <div className="brand-copy">
-            <h2>IEEWS</h2>
+            <h2>{settings.systemName}</h2>
             <span>EARTHQUAKE WARNING</span>
           </div>
         </div>
@@ -1053,7 +847,7 @@ function App() {
             <h1>
               {activePage === 'Overview' ? 'System Overview' : activePage}
             </h1>
-            <p>Integrated Earthquake Early Warning System</p>
+            <p>{settings.projectName}{settings.location && ` ? ${settings.location}`}</p>
           </div>
 
           <div className="system-status">

@@ -19,7 +19,32 @@ db.exec(`
     payload TEXT NOT NULL
   ) STRICT;
   CREATE INDEX IF NOT EXISTS telemetry_node_id ON telemetry (node_id, id);
+  CREATE INDEX IF NOT EXISTS telemetry_received_at ON telemetry (received_at);
+  CREATE TABLE IF NOT EXISTS dashboard_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    payload TEXT NOT NULL
+  ) STRICT;
 `)
+
+const getSettings = db.prepare('SELECT payload FROM dashboard_settings WHERE id = 1')
+const putSettings = db.prepare(`INSERT INTO dashboard_settings (id, payload) VALUES (1, ?)
+  ON CONFLICT(id) DO UPDATE SET payload = excluded.payload`)
+const prune = db.prepare(`DELETE FROM telemetry WHERE id IN (
+  SELECT id FROM telemetry WHERE received_at < ? ORDER BY received_at LIMIT 5000
+)`)
+
+export function readSettings() {
+  const row = getSettings.get()
+  return row ? JSON.parse(row.payload) : null
+}
+
+export function saveSettings(settings) {
+  putSettings.run(JSON.stringify(settings))
+}
+
+export function pruneTelemetry(cutoff) {
+  return prune.run(cutoff).changes
+}
 
 const insert = db.prepare('INSERT INTO telemetry (node_id, received_at, payload) VALUES (?, ?, ?)')
 const page = db.prepare('SELECT id, payload FROM telemetry WHERE id < ? ORDER BY id DESC LIMIT ?')

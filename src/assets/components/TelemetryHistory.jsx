@@ -1,10 +1,8 @@
 import { useEffect, useState } from 'react'
+import { apiUrl } from '../apiUrl'
 
 function historyUrl(nodeId, before) {
-  const wsUrl = import.meta.env.VITE_WS_URL || `ws://${window.location.hostname}:3000`
-  const apiOrigin = import.meta.env.VITE_API_URL ||
-    new URL(wsUrl).origin.replace(/^ws/, 'http')
-  const url = new URL('/api/telemetry/history', apiOrigin)
+  const url = apiUrl('/api/telemetry/history')
   if (nodeId) url.searchParams.set('node_id', nodeId)
   if (before !== null) url.searchParams.set('before', before)
   return url

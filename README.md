@@ -16,11 +16,19 @@ The React Compiler is not enabled on this template because of its impact on dev 
 If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
 # Gateway telemetry API
 
+### System Settings and Node Setup
+
+Set `$env:IEEWS_ADMIN_TOKEN` in PowerShell before starting the backend to enable settings writes. Open **System Settings**, enter that key, and save the configuration. The key is used for the save request and is separate from the gateway's `IEEWS_TOKEN`. For a hosted dashboard, use an HTTPS backend so the key travels over an encrypted connection.
+
+Register each station with its exact telemetry ID, role, latitude and longitude. A display name and expected update interval are optional. Registered stations appear on the seismic map and in Node Status before their first frame arrives. The expected interval marks telemetry late, and the stale timeout marks it stale. PGA and LoRa thresholds change dashboard classifications.
+
+Retention defaults to zero days, which keeps all records. A positive value enables deletion of older saved telemetry in batches once a minute. The node registry and dashboard settings persist in the same SQLite database.
+
 ### Persistent storage on Windows
 
 Use Node.js 24 to run the backend with its built-in SQLite module. From the dashboard project folder, run `npm ci`, then `node Server/server.js`. Keep the backend running while the gateway posts to `http://<Windows-PC-LAN-IP>:3000/api/telemetry`.
 
-The backend creates `%LOCALAPPDATA%\IEEWS\telemetry.sqlite` automatically. Set the PowerShell environment variable `$env:IEEWS_DB_PATH` before starting the backend to use a different local disk path. Every accepted gateway frame is saved before the backend acknowledges it or sends its live WebSocket update. History survives backend restarts and is kept until you remove or archive it. The database will grow as new frames arrive.
+The backend creates `%LOCALAPPDATA%\IEEWS\telemetry.sqlite` automatically. Set the PowerShell environment variable `$env:IEEWS_DB_PATH` before starting the backend to use a different local disk path. Every accepted gateway frame is saved before the backend acknowledges it or sends its live WebSocket update. History survives backend restarts.
 
 Open **Node Status → Saved telemetry** to browse history. `GET /api/telemetry/history` returns up to 50 records per page, newest first. Pass `node_id` to filter by node and use the response's `next_before` as the next request's `before` parameter. History has the same read access as the existing telemetry API. If the HTTP API uses a different origin from the WebSocket endpoint, set `VITE_API_URL` to the HTTP API origin before building the frontend.
 

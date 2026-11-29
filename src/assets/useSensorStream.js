@@ -12,7 +12,7 @@ const emptyHistory = () => ({
   z: Array(MAX_POINTS).fill(0),
 })
 
-export default function useSensorStream(onReading) {
+export default function useSensorStream(onReading, onSettings) {
   const [connectionStatus, setConnectionStatus] = useState('CONNECTING')
   const [history, setHistory] = useState(emptyHistory)
 
@@ -96,7 +96,8 @@ export default function useSensorStream(onReading) {
             })
           }
 
-          if (packet.type === 'SENSOR_DATA') dispatchTelemetry(packet.data)
+          if (packet.type === 'DASHBOARD_SETTINGS') onSettings?.(packet.data)
+          else if (packet.type === 'SENSOR_DATA') dispatchTelemetry(packet.data)
           else if (packet.type === 'NODE_TELEMETRY') dispatchTelemetry(packet.data)
           else if (packet.type === 'NODE_TELEMETRY_SNAPSHOT' && Array.isArray(packet.data)) {
             packet.data.forEach(dispatchTelemetry)
@@ -126,7 +127,7 @@ export default function useSensorStream(onReading) {
       clearTimeout(retryTimer)
       ws?.close()
     }
-  }, [])
+  }, [onSettings])
 
   return { history, connectionStatus }
 }
