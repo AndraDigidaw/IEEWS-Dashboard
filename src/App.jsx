@@ -531,6 +531,11 @@ function App() {
             const connection = ageMs < 15000 ? 'ONLINE' : 'STALE / OFFLINE'
             const seismic = node.seismic
             const status = node.status || {}
+            const link = node.communication
+            const received = link?.packets_received
+            const missing = link?.packets_missing
+            const hasDelivery = Number.isSafeInteger(received) && received > 1 &&
+              Number.isSafeInteger(missing) && missing >= 0
             const value = (number, digits = 3) => Number.isFinite(Number(number)) ? Number(number).toFixed(digits) : '—'
             return (
               <div className="panel node-card" key={node.node_id}>
@@ -551,7 +556,11 @@ function App() {
                   <div><span>Sensor / LoRa</span><strong>{status.sensor_ok == null ? 'Unknown' : status.sensor_ok ? 'OK' : 'Fault'} / {status.radio_ok == null ? 'Unknown' : status.radio_ok ? 'OK' : 'Fault'}</strong></div>
                   <div><span>Alert / system</span><strong>{status.alert_active == null ? 'Unknown' : status.alert_active ? 'ACTIVE' : 'Clear'} / {status.system_state || 'Unknown'}</strong></div>
                   <div><span>Outputs commanded</span><strong>{Object.entries(status.outputs || {}).map(([name, active]) => `${name}: ${active ? 'ON' : 'OFF'}`).join(', ') || 'Unavailable'}</strong></div>
-                  <div><span>LoRa RSSI</span><strong>{node.communication?.rssi_dbm == null ? 'Unavailable' : `${node.communication.rssi_dbm} dBm`}</strong></div>
+                  {node.role === 'OUTER' && <>
+                    <div><span>LoRa RSSI (last packet)</span><strong>{Number.isFinite(link?.rssi_dbm) ? `${link.rssi_dbm} dBm` : 'Unavailable'}</strong></div>
+                    <div><span>LoRa telemetry delivery</span><strong>{hasDelivery ? `${(100 * received / (received + missing)).toFixed(1)}%` : 'Awaiting packet counts'}</strong></div>
+                    <div><span>Received / inferred missing</span><strong>{Number.isSafeInteger(received) && received > 0 ? `${received} / ${missing}` : 'Unavailable'}</strong></div>
+                  </>}
                 </div>
               </div>
             )
