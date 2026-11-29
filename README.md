@@ -16,6 +16,16 @@ The React Compiler is not enabled on this template because of its impact on dev 
 If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
 # Gateway telemetry API
 
+### Persistent storage on Windows
+
+Use Node.js 24 to run the backend with its built-in SQLite module. From the dashboard project folder, run `npm ci`, then `node Server/server.js`. Keep the backend running while the gateway posts to `http://<Windows-PC-LAN-IP>:3000/api/telemetry`.
+
+The backend creates `%LOCALAPPDATA%\IEEWS\telemetry.sqlite` automatically. Set the PowerShell environment variable `$env:IEEWS_DB_PATH` before starting the backend to use a different local disk path. Every accepted gateway frame is saved before the backend acknowledges it or sends its live WebSocket update. History survives backend restarts and is kept until you remove or archive it. The database will grow as new frames arrive.
+
+Open **Node Status → Saved telemetry** to browse history. `GET /api/telemetry/history` returns up to 50 records per page, newest first. Pass `node_id` to filter by node and use the response's `next_before` as the next request's `before` parameter. History has the same read access as the existing telemetry API. If the HTTP API uses a different origin from the WebSocket endpoint, set `VITE_API_URL` to the HTTP API origin before building the frontend.
+
+Storage covers frames received at `POST /api/telemetry`. The legacy `/api/sensor` path remains available for the existing live stream. For a future Inner Node SD card replay workflow, plan stable frame identities and an acquisition timestamp so replayed records can be distinguished from live readings.
+
 The ESP32 gateway posts version 1, newline-independent JSON frames to `POST /api/telemetry` (the HTTP request carries one JSON object). If `IEEWS_TOKEN` is configured, the gateway must send the same value as `x-api-key`.
 
 - `GET /api/telemetry` returns the latest accepted frame for each node (in memory, up to 32 node IDs).

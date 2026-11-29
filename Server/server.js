@@ -2,6 +2,7 @@ import express from 'express'
 import cors from 'cors'
 import { createServer } from 'http'
 import { WebSocketServer } from 'ws'
+import { readTelemetry, saveTelemetry } from './telemetryStore.js'
 
 const app = express()
 const server = createServer(app)
@@ -89,6 +90,12 @@ app.post('/api/telemetry', (req, res) => {
     source: req.body.source === 'SIMULATOR' ? 'SIMULATOR' : 'HARDWARE',
     received_at: new Date().toISOString(),
   }
+  try {
+    saveTelemetry(received)
+  } catch (error) {
+    console.error('Could not save telemetry:', error.message)
+    return res.status(503).json({ status: 'ERROR', message: 'Telemetry storage unavailable' })
+  }
   latestTelemetryByNode.delete(received.node_id)
   latestTelemetryByNode.set(received.node_id, received)
   while (latestTelemetryByNode.size > MAX_TELEMETRY_NODES) {
@@ -102,6 +109,18 @@ app.post('/api/telemetry', (req, res) => {
 
 app.get('/api/telemetry', (req, res) => {
   res.json({ status: 'OK', data: [...latestTelemetryByNode.values()] })
+})
+
+app.get('/api/telemetry/history', (req, res) => {
+  const { node_id: nodeId, before: cursor } = req.query
+  const before = cursor === undefined ? Number.MAX_SAFE_INTEGER : Number(cursor)
+  if ((nodeId !== undefined && (typeof nodeId !== 'string' || !/^[A-Za-z0-9_-]{1,32}$/.test(nodeId))) ||
+      (cursor !== undefined && (typeof cursor !== 'string' || !/^\d+$/.test(cursor))) ||
+      !Number.isSafeInteger(before) || before < 1) {
+    return res.status(400).json({ status: 'ERROR', message: 'Invalid node ID or page cursor' })
+  }
+  res.set('Cache-Control', 'no-store')
+  res.json(readTelemetry({ nodeId, before, limit: 50 }))
 })
 
 // Receive sensor data

@@ -5,6 +5,7 @@ import AccelerationChart from './assets/components/AccelerationChart'
 import SimulationTestMode from './SimulationTestMode'
 import SeismicMap from './assets/components/SeismicMap'
 import useSensorStream from './assets/useSensorStream'
+import TelemetryHistory from './assets/components/TelemetryHistory'
 
 const ALERT_LEVELS = {
   NORMAL: {
@@ -777,7 +778,7 @@ function App() {
         )
 
       case 'Node Status':
-        return nodeStatusPage
+        return <>{nodeStatusPage}<TelemetryHistory /></>
 
       case 'Event History':
         return eventHistoryPage
