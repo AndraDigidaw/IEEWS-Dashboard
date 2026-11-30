@@ -145,6 +145,76 @@ button.nav-item.active {
   margin-right: 7px;
 }
 
+.system-status:not(.connected) {
+  color: #fbbf24;
+  background: #382b14;
+  border-color: #73531a;
+}
+
+.system-status.disconnected,
+.system-status.unavailable {
+  color: #fca5a5;
+  background: #3b2029;
+  border-color: #733342;
+}
+
+.system-status .status-dot {
+  background: currentColor;
+}
+
+.sensor-metrics .stat-card h2 {
+  font-size: clamp(16px, 2vw, 24px);
+  overflow-wrap: anywhere;
+}
+
+.node-selector {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+  color: #a5b5cc;
+  font-size: 12px;
+}
+
+.node-selector select {
+  min-width: 0;
+  max-width: 100%;
+  padding: 7px 9px;
+  border: 1px solid #334155;
+  border-radius: 6px;
+  color: #e5edf8;
+  background: #0e192a;
+}
+
+.stream-note {
+  margin: 12px 0 0;
+  color: #a5b5cc;
+  font-size: 12px;
+}
+
+.empty-trend {
+  display: grid;
+  height: 100%;
+  place-items: center;
+  color: #475569;
+  text-align: center;
+  font-size: 13px;
+}
+
+.alert-normal.alert-unknown .alert-icon {
+  color: #cbd5e1;
+  background: #334155;
+}
+
+.alert-normal.alert-unknown h2 {
+  color: #cbd5e1;
+}
+
+.controller-details strong {
+  overflow-wrap: anywhere;
+}
+
 /* PAGE CONTENT */
 
 .content {
@@ -283,9 +353,12 @@ button.nav-item.active {
 
 .chart-placeholder {
   width: 100%;
-  height: 260px;
   margin-top: 18px;
   position: relative;
+}
+
+.trend-plot {
+  height: 230px;
 }
 
 .chart-placeholder canvas {
@@ -1396,7 +1469,7 @@ button.nav-item.active {
     padding: 16px !important;
   }
 
-  .chart-placeholder {
-    height: 220px;
+  .trend-plot {
+    height: 190px;
   }
 }

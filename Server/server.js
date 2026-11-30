@@ -58,7 +58,7 @@ const wss = new WebSocketServer({ server })
 
 // Latest sensor reading
 let latestReading = null
-const latestTelemetryByNode = new Map()
+const latestTelemetryByStream = new Map()
 const MAX_TELEMETRY_NODES = 32
 
 // Packet counter, printed every 5 seconds to help debug the hardware link
@@ -108,7 +108,7 @@ function broadcast(packet) {
   })
 }
 
-// Versioned gateway telemetry retains a separate latest record for each node.
+// Keep reconnect snapshots independent by node and source.
 app.post('/api/telemetry', (req, res) => {
   if (API_TOKEN && req.get('x-api-key') !== API_TOKEN) {
     return res.status(401).json({ status: 'ERROR', message: 'Unauthorized' })
@@ -128,10 +128,12 @@ app.post('/api/telemetry', (req, res) => {
     console.error('Could not save telemetry:', error.message)
     return res.status(503).json({ status: 'ERROR', message: 'Telemetry storage unavailable' })
   }
-  latestTelemetryByNode.delete(received.node_id)
-  latestTelemetryByNode.set(received.node_id, received)
-  while (latestTelemetryByNode.size > MAX_TELEMETRY_NODES) {
-    latestTelemetryByNode.delete(latestTelemetryByNode.keys().next().value)
+  const streamKey = `${received.source}:${received.node_id}`
+  latestTelemetryByStream.delete(streamKey)
+  latestTelemetryByStream.set(streamKey, received)
+  const sourceKeys = [...latestTelemetryByStream.keys()].filter((key) => key.startsWith(`${received.source}:`))
+  if (sourceKeys.length > MAX_TELEMETRY_NODES) {
+    latestTelemetryByStream.delete(sourceKeys[0])
   }
   packetsSinceLastLog += 1
   lastNodeId = received.node_id
@@ -140,7 +142,12 @@ app.post('/api/telemetry', (req, res) => {
 })
 
 app.get('/api/telemetry', (req, res) => {
-  res.json({ status: 'OK', data: [...latestTelemetryByNode.values()] })
+  const latestByNode = new Map()
+  for (const frame of latestTelemetryByStream.values()) {
+    latestByNode.delete(frame.node_id)
+    latestByNode.set(frame.node_id, frame)
+  }
+  res.json({ status: 'OK', data: [...latestByNode.values()].slice(-MAX_TELEMETRY_NODES) })
 })
 
 app.get('/api/telemetry/history', (req, res) => {
@@ -245,10 +252,10 @@ wss.on('connection', (ws) => {
     }))
   }
 
-  if (latestTelemetryByNode.size > 0) {
+  if (latestTelemetryByStream.size > 0) {
     ws.send(JSON.stringify({
       type: 'NODE_TELEMETRY_SNAPSHOT',
-      data: [...latestTelemetryByNode.values()],
+      data: [...latestTelemetryByStream.values()],
     }))
   }
 

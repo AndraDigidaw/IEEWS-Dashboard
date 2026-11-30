@@ -1,43 +1,19 @@
-import ieewsLogo from "./assets/ieews-logo-symbol.png";
-import { useState, useCallback, useRef, useEffect } from 'react'
+import ieewsLogo from './assets/ieews-logo-symbol.png'
+import { useState, useCallback, useEffect } from 'react'
 import './App.css'
-import AccelerationChart from './assets/components/AccelerationChart'
 import SimulationTestMode from './SimulationTestMode'
 import SeismicMap from './assets/components/SeismicMap'
 import useSensorStream from './assets/useSensorStream'
 import TelemetryHistory from './assets/components/TelemetryHistory'
 import SystemSettings from './assets/components/SystemSettings'
+import ControllerHistory, { ControllerEventTable } from './assets/components/ControllerHistory'
+import { ControllerPanel, SensorMetrics, SensorTrend } from './assets/components/HardwareMonitoring'
 import { apiUrl } from './assets/apiUrl'
 import { DEFAULT_SETTINGS, telemetryStatus } from '../shared/dashboardSettings'
-
-const ALERT_LEVELS = {
-  NORMAL: {
-    level: 'NORMAL',
-    title: 'NO ALERT',
-    message: 'No significant seismic activity detected.',
-    icon: '✓',
-  },
-  ELEVATED: {
-    level: 'ELEVATED',
-    title: 'ELEVATED ACTIVITY',
-    message: 'Increased ground acceleration detected.',
-    icon: '!',
-  },
-  WARNING: {
-    level: 'WARNING',
-    title: 'EARTHQUAKE WARNING',
-    message: 'Significant ground acceleration detected.',
-    icon: '!',
-  },
-  CRITICAL: {
-    level: 'CRITICAL',
-    title: 'CRITICAL ALERT',
-    message: 'Critical acceleration threshold exceeded.',
-    icon: '!!',
-  },
-}
-
-const REQUIRED_SAMPLES = 5
+import {
+  CONTROLLER_ID, CONTROLLER_STALE_SECONDS, controllerStatus, formatEnabled, formatNumber, formatOutputs,
+  presentedControllerState,
+} from './assets/telemetry'
 
 const menuItems = [
   { label: 'Overview', icon: '⌂' },
@@ -47,73 +23,16 @@ const menuItems = [
   { label: 'Event History', icon: '◷' },
 ]
 
-const formatValue = (value) => Number(value || 0).toFixed(3)
-
-// ESTIMATED MMI (USGS PGA-to-intensity ranges, PGA in g)
-const MMI_SCALE = [
-  { max: 0.0017, mmi: 'I', label: 'Not felt' },
-  { max: 0.014, mmi: 'II–III', label: 'Weak' },
-  { max: 0.039, mmi: 'IV', label: 'Light' },
-  { max: 0.092, mmi: 'V', label: 'Moderate' },
-  { max: 0.18, mmi: 'VI', label: 'Strong' },
-  { max: 0.34, mmi: 'VII', label: 'Very strong' },
-  { max: 0.65, mmi: 'VIII', label: 'Severe' },
-  { max: 1.24, mmi: 'IX', label: 'Violent' },
-  { max: Infinity, mmi: 'X+', label: 'Extreme' },
-]
-
-const estimateMmi = (pga) => {
-  const value = Number.isFinite(Number(pga)) ? Number(pga) : 0
-  return MMI_SCALE.find((row) => value < row.max)
-}
-
-// ALERT CLASSIFICATION
-const determineAlertLevel = (pga, thresholds) => {
-  if (pga >= thresholds.critical) return 'CRITICAL'
-  if (pga >= thresholds.warning) return 'WARNING'
-  if (pga >= thresholds.elevated) return 'ELEVATED'
-  return 'NORMAL'
-}
 
 function App() {
   const [activePage, setActivePage] = useState('Overview')
-  const [nodeTelemetry, setNodeTelemetry] = useState({})
-  const [, setStatusClock] = useState(Date.now())
+  const [selectedKey, setSelectedKey] = useState('')
+  const [now, setStatusClock] = useState(Date.now)
 
   useEffect(() => {
-    const timer = window.setInterval(() => setStatusClock(Date.now()), 2000)
+    const timer = window.setInterval(() => setStatusClock(Date.now()), 1000)
     return () => window.clearInterval(timer)
   }, [])
-
-  // SENSOR DATA
-  const [sensorReading, setSensorReading] = useState({
-    node_id: undefined,
-    source: undefined,
-    x: 0,
-    y: 0,
-    z: 0,
-    pga: 0,
-    peakPga: 0,
-    time: '--:--:--',
-  })
-
-  // ALERT STATE
-  const [alertState, setAlertState] = useState(ALERT_LEVELS.NORMAL)
-
-  const pendingAlert = useRef({
-    level: 'NORMAL',
-    count: 0,
-  })
-
-  const currentAlertLevel = useRef('NORMAL')
-
-  // Tracks an alert transition while consecutive samples are being confirmed.
-  const [pendingAlertInfo, setPendingAlertInfo] = useState(null)
-
-  // EVENT HISTORY
-  const [events, setEvents] = useState([])
-  const [eventFilter, setEventFilter] = useState('ALL')
-  const [eventSearch, setEventSearch] = useState('')
 
   const [settings, setSettings] = useState(DEFAULT_SETTINGS)
   const [settingsError, setSettingsError] = useState('')
@@ -142,343 +61,30 @@ function App() {
     return () => controller.abort()
   }, [applySettings])
 
-  const addEvent = useCallback((level, pga, source = 'SIMULATION') => {
-    const event = {
-      id: `${Date.now()}-${Math.random()}`,
-      timestamp: new Date().toLocaleString(),
-      level,
-      pga: Number(pga),
-      source,
-    }
 
-    setEvents((previous) => [event, ...previous])
-  }, [])
-
-  // LIVE SENSOR DATA (called by useSensorStream for every packet)
-  const handleDataUpdate = useCallback(
-    (reading) => {
-      if (reading?.streamType === 'NODE_TELEMETRY' && reading.node_id) {
-        setNodeTelemetry((previous) => ({ ...previous, [reading.node_id]: reading }))
-      }
-      if (reading?.hasSeismic === false ||
-          (reading?.streamType === 'NODE_TELEMETRY' && reading.role !== 'OUTER')) return
-
-      // Normalize incoming sensor values and reject invalid PGA values.
-      const xValue = Number(reading?.x)
-      const yValue = Number(reading?.y)
-      const zValue = Number(reading?.z)
-
-      const x = Number.isFinite(xValue) ? xValue : 0
-      const y = Number.isFinite(yValue) ? yValue : 0
-      const z = Number.isFinite(zValue) ? zValue : 0
-
-      const suppliedPga = Number(reading?.pga)
-      const hasValidPga =
-        reading?.pga !== undefined &&
-        reading?.pga !== null &&
-        reading?.pga !== '' &&
-        Number.isFinite(suppliedPga) &&
-        suppliedPga >= 0
-
-      const pga = hasValidPga
-        ? suppliedPga
-        : Math.sqrt(x * x + y * y + z * z)
-
-      // Update the latest reading independently from the confirmed alert state.
-      setSensorReading((previous) => ({
-        node_id: reading?.node_id ?? previous.node_id,
-        source: reading?.source,
-        x,
-        y,
-        z,
-        pga,
-        peakPga: Math.max(previous.peakPga, pga),
-        time: reading?.time || new Date().toLocaleTimeString(),
-      }))
-
-      // Sparse node telemetry is for monitoring; only the legacy sensor stream
-      // keeps the dashboard's existing local threshold demo behavior.
-      if (reading?.streamType === 'NODE_TELEMETRY') return
-
-      const detectedLevel = determineAlertLevel(pga, settings)
-      const confirmedLevel = currentAlertLevel.current
-
-      // If the reading returns to the confirmed level, cancel any pending transition.
-      if (detectedLevel === confirmedLevel) {
-        pendingAlert.current = {
-          level: confirmedLevel,
-          count: 0,
-        }
-        setPendingAlertInfo(null)
-        return
-      }
-
-      // Count consecutive samples that agree on the new candidate level.
-      if (pendingAlert.current.level === detectedLevel) {
-        pendingAlert.current.count += 1
-      } else {
-        pendingAlert.current = {
-          level: detectedLevel,
-          count: 1,
-        }
-      }
-
-      const sampleCount = pendingAlert.current.count
-
-      setPendingAlertInfo({
-        from: confirmedLevel,
-        to: detectedLevel,
-        count: sampleCount,
-        required: REQUIRED_SAMPLES,
-      })
-
-      // Confirm both alert escalation and recovery after consecutive samples.
-      if (sampleCount >= REQUIRED_SAMPLES) {
-        currentAlertLevel.current = detectedLevel
-        setAlertState(ALERT_LEVELS[detectedLevel])
-
-        const source = reading.source === 'HARDWARE' ? 'LIVE SENSOR' : reading.source || 'UNKNOWN'
-        addEvent(detectedLevel, pga, source)
-
-        pendingAlert.current = {
-          level: detectedLevel,
-          count: 0,
-        }
-        setPendingAlertInfo(null)
-      }
-    },
-    [addEvent, settings]
+  const {
+    streams, hardwareNodes, controller, lastValidController, events, connectionStatus, clearEvents,
+  } = useSensorStream(settings, applySettings)
+  const availableStreams = Object.values(streams)
+  const hardwareStreams = availableStreams.filter(({ latest }) => !latest.legacy && latest.source === 'HARDWARE')
+  const selected = streams[selectedKey] ??
+    hardwareStreams.find(({ latest }) => latest.role === 'OUTER') ??
+    hardwareStreams[0] ?? availableStreams[0]
+  const state = presentedControllerState(controller, connectionStatus, now)
+  const controllerPanel = <ControllerPanel state={state} report={controller} lastValid={lastValidController} />
+  const trend = (
+    <SensorTrend streams={availableStreams} selected={selected}
+      onSelect={setSelectedKey} connectionStatus={connectionStatus} />
   )
 
-  // WEBSOCKET CONNECTION (runs on every page, not only the chart pages)
-  const { history, connectionStatus } = useSensorStream(handleDataUpdate, applySettings)
+  const innerAvailability = telemetryStatus(hardwareNodes[CONTROLLER_ID]?.received_at, CONTROLLER_STALE_SECONDS)
+  const outerNodes = Object.values(hardwareNodes).filter((node) => node.role === 'OUTER')
+  const outerOnline = outerNodes.filter((node) => telemetryStatus(node.received_at, settings.staleSeconds) === 'Online').length
 
-  // SIMULATION INTEGRATION
-  const handleSimulationTest = useCallback(
-    (scenario) => {
-      const pga = Number(scenario?.pga)
-
-      if (!Number.isFinite(pga) || pga < 0) {
-        window.alert('Invalid simulation PGA value.')
-        return
-      }
-
-      const reading = {
-        source: 'SIMULATION',
-        x: pga * 0.6,
-        y: pga * 0.5,
-        z: pga * Math.sqrt(0.39),
-        pga,
-        time: new Date().toLocaleTimeString(),
-      }
-
-      setSensorReading((previous) => ({
-        ...previous,
-        ...reading,
-        peakPga: Math.max(previous.peakPga, pga),
-      }))
-
-      const detectedLevel = determineAlertLevel(pga, settings)
-
-      // Simulation tests apply immediately; live readings use sample confirmation.
-      currentAlertLevel.current = detectedLevel
-
-      pendingAlert.current = {
-        level: detectedLevel,
-        count: 0,
-      }
-
-      setPendingAlertInfo(null)
-      setAlertState(ALERT_LEVELS[detectedLevel])
-
-      addEvent(detectedLevel, pga, 'SIMULATION')
-    },
-    [addEvent, settings]
-  )
-
-  // SHARED ALERT PANEL
-  const earthquakeAlertPanel = (
-    <div className="panel alert-panel">
-      <div className="panel-header">
-        <div>
-          <h3>Earthquake Alert</h3>
-          <p>Current system condition</p>
-        </div>
-        <span className="live-tag">{sensorReading.source || 'NO SOURCE'}</span>
-      </div>
-
-      <div
-        className={`alert-normal alert-${alertState.level.toLowerCase()}`}
-        role="status"
-        aria-live={
-          alertState.level === 'WARNING' || alertState.level === 'CRITICAL'
-            ? 'assertive'
-            : 'polite'
-        }
-      >
-        <div className="alert-icon">{alertState.icon}</div>
-        <h2>{alertState.title}</h2>
-        <p>{alertState.message}</p>
-        <small>Current PGA: {formatValue(sensorReading.pga)} g</small>
-
-        {pendingAlertInfo && (
-          <small className="alert-pending-info">
-            {pendingAlertInfo.to === 'NORMAL'
-              ? 'Recovery'
-              : 'Alert transition'} pending: {pendingAlertInfo.count}/{pendingAlertInfo.required} consecutive samples
-            ({pendingAlertInfo.from} → {pendingAlertInfo.to})
-          </small>
-        )}
-      </div>
-    </div>
-  )
-
-  const monitoringChart = (
-    <AccelerationChart history={history} connectionStatus={connectionStatus} />
-  )
-
-  // EVENT HISTORY PAGE
-  const filteredEvents = events.filter((event) => {
-    const matchesFilter =
-      eventFilter === 'ALL' || event.level === eventFilter
-
-    const search = eventSearch.toLowerCase()
-    const matchesSearch =
-      event.level.toLowerCase().includes(search) ||
-      event.source.toLowerCase().includes(search) ||
-      event.timestamp.toLowerCase().includes(search)
-
-    return matchesFilter && matchesSearch
-  })
-
-  const eventHistoryPage = (
-    <>
-      <div className="welcome">
-        <div>
-          <h2>Event History</h2>
-          <p>Historical earthquake detection records</p>
-        </div>
-        <span className="demo-tag">DEMO DATA</span>
-      </div>
-
-      <div className="stats-grid">
-        <div className="stat-card">
-          <p>TOTAL EVENTS</p>
-          <h2>{events.length}</h2>
-          <small>Recorded detection events</small>
-        </div>
-
-        <div className="stat-card">
-          <p>WARNING EVENTS</p>
-          <h2>{events.filter((e) => e.level === 'WARNING').length}</h2>
-          <small>Significant seismic activity</small>
-        </div>
-
-        <div className="stat-card">
-          <p>CRITICAL EVENTS</p>
-          <h2>{events.filter((e) => e.level === 'CRITICAL').length}</h2>
-          <small>Critical acceleration events</small>
-        </div>
-
-        <div className="stat-card">
-          <p>HIGHEST RECORDED PGA</p>
-          <h2>
-            {events.length
-              ? formatValue(Math.max(...events.map((e) => e.pga)))
-              : '0.000'}
-            <span> g</span>
-          </h2>
-          <small>Maximum recorded event</small>
-        </div>
-      </div>
-
-      <div className="panel history-panel">
-        <div className="panel-header">
-          <div>
-            <h3>Detection Records</h3>
-            <p>Complete seismic event log</p>
-          </div>
-
-          <button
-            className="history-clear-button"
-            onClick={() => {
-              if (window.confirm('Clear all event history?')) {
-                setEvents([])
-              }
-            }}
-          >
-            Clear History
-          </button>
-        </div>
-
-        <div className="history-controls">
-          <input
-            type="text"
-            placeholder="Search events..."
-            value={eventSearch}
-            onChange={(e) => setEventSearch(e.target.value)}
-          />
-
-          <select
-            value={eventFilter}
-            onChange={(e) => setEventFilter(e.target.value)}
-          >
-            <option value="ALL">All Levels</option>
-            <option value="NORMAL">Normal</option>
-            <option value="ELEVATED">Elevated</option>
-            <option value="WARNING">Warning</option>
-            <option value="CRITICAL">Critical</option>
-          </select>
-        </div>
-
-        <div className="event-table-wrapper">
-          <table className="event-table">
-            <thead>
-              <tr>
-                <th>Timestamp</th>
-                <th>Alert Level</th>
-                <th>PGA</th>
-                <th>Source</th>
-              </tr>
-            </thead>
-
-            <tbody>
-              {filteredEvents.length > 0 ? (
-                filteredEvents.map((event) => (
-                  <tr key={event.id}>
-                    <td>{event.timestamp}</td>
-                    <td>
-                      <span className={`event-badge ${event.level.toLowerCase()}`}>
-                        {event.level}
-                      </span>
-                    </td>
-                    <td>{formatValue(event.pga)} g</td>
-                    <td>{event.source}</td>
-                  </tr>
-                ))
-              ) : (
-                <tr>
-                  <td colSpan="4" className="event-empty">
-                    No event records found.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        <div className="history-footer">
-          Showing {filteredEvents.length} of {events.length} events
-        </div>
-      </div>
-    </>
-  )
-
-  // NODE STATUS PAGE
   const configuredNodes = settings.nodes.map((entry) => ({
-    ...entry, node_id: entry.id, ...nodeTelemetry[entry.id],
+    ...entry, node_id: entry.id, ...hardwareNodes[entry.id],
   }))
-  const nodes = [...configuredNodes, ...Object.values(nodeTelemetry).filter(
+  const nodes = [...configuredNodes, ...Object.values(hardwareNodes).filter(
     (node) => !settings.nodes.some((entry) => entry.id === node.node_id),
   )].sort((a, b) => a.role.localeCompare(b.role) || a.node_id.localeCompare(b.node_id))
   const nodeStatusPage = (
@@ -496,9 +102,9 @@ function App() {
       ) : (
         <div className="node-grid">
           {nodes.map((node) => {
-            const receivedAt = new Date(node.received_at || node.time).getTime()
-            const ageMs = Number.isFinite(receivedAt) ? Math.max(0, Date.now() - receivedAt) : Infinity
-            const connection = telemetryStatus(node.received_at, settings.staleSeconds, node.expectedSeconds)
+            const receivedAt = new Date(node.received_at).getTime()
+            const ageMs = Number.isFinite(receivedAt) ? Math.max(0, now - receivedAt) : Infinity
+            const connection = telemetryStatus(node.received_at, node.node_id === CONTROLLER_ID ? CONTROLLER_STALE_SECONDS : settings.staleSeconds, node.expectedSeconds)
             const seismic = node.seismic
             const status = node.status || {}
             const link = node.communication
@@ -506,7 +112,7 @@ function App() {
             const missing = link?.packets_missing
             const hasDelivery = Number.isSafeInteger(received) && received > 1 &&
               Number.isSafeInteger(missing) && missing >= 0
-            const value = (number, digits = 3) => Number.isFinite(Number(number)) ? Number(number).toFixed(digits) : '—'
+            const reported = controllerStatus(status)
             return (
               <div className="panel node-card" key={node.node_id}>
                 <div className="panel-header">
@@ -520,13 +126,15 @@ function App() {
                   <div><span>Role / source</span><strong>{node.node_id} / {node.role} / {node.source || 'UNKNOWN'}</strong></div>
                   <div><span>Last gateway update</span><strong>{ageMs === Infinity ? 'Unknown' : `${Math.floor(ageMs / 1000)}s ago`}</strong></div>
                   <div><span>Sequence / uptime</span><strong>{node.received_at ? `${node.seq} / ${Math.floor(node.uptime_ms / 1000)}s` : 'Unavailable'}</strong></div>
-                  <div><span>Acceleration X / Y / Z</span><strong>{seismic ? `${value(seismic.acc_x_g)} / ${value(seismic.acc_y_g)} / ${value(seismic.acc_z_g)} g` : 'Unavailable'}</strong></div>
-                  <div><span>PGA / STA:LTA</span><strong>{seismic ? `${value(seismic.pga_g)} g / ${value(seismic.sta_lta, 2)}` : 'Unavailable'}</strong></div>
-                  <div><span>Dashboard PGA classification</span><strong>{seismic ? determineAlertLevel(seismic.pga_g, settings) : 'Unavailable'}</strong></div>
-                  <div><span>Battery</span><strong>{node.power?.battery_mv == null ? 'Unavailable' : `${value(node.power.battery_mv, 0)} mV`}</strong></div>
+                  <div><span>Acceleration X / Y / Z</span><strong>{seismic ? `${formatNumber(seismic.acc_x_g)} / ${formatNumber(seismic.acc_y_g)} / ${formatNumber(seismic.acc_z_g)} g` : 'Unavailable'}</strong></div>
+                  <div><span>Firmware PGA proxy / STA:LTA</span><strong>{seismic ? `${formatNumber(seismic.pga_g)} g / ${formatNumber(seismic.sta_lta, '', 2)}` : 'Unavailable'}</strong></div>
+                  <div><span>Battery</span><strong>{node.power?.battery_mv == null ? 'Unavailable' : `${formatNumber(node.power.battery_mv, '', 0)} mV`}</strong></div>
                   <div><span>Sensor / LoRa</span><strong>{status.sensor_ok == null ? 'Unknown' : status.sensor_ok ? 'OK' : 'Fault'} / {status.radio_ok == null ? 'Unknown' : status.radio_ok ? 'OK' : 'Fault'}</strong></div>
-                  <div><span>Alert / system</span><strong>{status.alert_active == null ? 'Unknown' : status.alert_active ? 'ACTIVE' : 'Clear'} / {status.system_state || 'Unknown'}</strong></div>
-                  <div><span>Outputs commanded</span><strong>{Object.entries(status.outputs || {}).map(([name, active]) => `${name}: ${active ? 'ON' : 'OFF'}`).join(', ') || 'Unavailable'}</strong></div>
+                  {node.role === 'INNER' && <>
+                    <div><span>Last reported state</span><strong>{reported.state}</strong></div>
+                    <div><span>Actuator enable</span><strong>{formatEnabled(reported.enabled)}</strong></div>
+                    <div><span>Commanded outputs</span><strong>{formatOutputs(node.received_at ? reported.outputs : null)}</strong></div>
+                  </>}
                   {node.role === 'OUTER' && <>
                     <div><span>LoRa RSSI (last packet)</span><strong>{Number.isFinite(link?.rssi_dbm) ? `${link.rssi_dbm} dBm${link.rssi_dbm < settings.weakRssi ? ' (weak)' : ''}` : 'Unavailable'}</strong></div>
                     <div><span>LoRa telemetry delivery</span><strong>{hasDelivery ? `${(100 * received / (received + missing)).toFixed(1)}%${100 * received / (received + missing) < settings.lowDelivery ? ' (low)' : ''}` : 'Awaiting packet counts'}</strong></div>
@@ -587,7 +195,7 @@ function App() {
     </>
   )
 
-  // PAGE RENDERING
+
   const renderPage = () => {
     switch (activePage) {
       case 'Overview':
@@ -596,101 +204,38 @@ function App() {
             <div className="welcome">
               <div>
                 <h2>Seismic Monitoring Dashboard</h2>
-                <p>Real-time earthquake detection and monitoring</p>
-              </div>
-              <span className="demo-tag">DEMO DATA</span>
-            </div>
-
-            <div className="stats-grid">
-              <div className="stat-card">
-                <p>PEAK GROUND ACCELERATION</p>
-                <h2>{formatValue(sensorReading.peakPga)} <span>g</span></h2>
-                <small>Maximum resultant reading</small>
-              </div>
-
-              <div className="stat-card">
-                <p>ESTIMATED MMI</p>
-                <h2>{estimateMmi(sensorReading.peakPga).mmi}</h2>
-                <small>
-                  {estimateMmi(sensorReading.peakPga).label} shaking · from peak PGA
-                </small>
-              </div>
-
-              <div className="stat-card">
-                <p>OUTER NODE</p>
-                <h2 className="online">DEMO ONLINE</h2>
-                <small>Simulated node status</small>
-              </div>
-
-              <div className="stat-card">
-                <p>INNER NODE</p>
-                <h2 className="online">DEMO ONLINE</h2>
-                <small>Simulated node status</small>
+                <p>Hardware telemetry and prototype controller status</p>
               </div>
             </div>
-
+            <SensorMetrics selected={selected}>
+              <div className="stat-card">
+                <p>Inner Node</p>
+                <h2 className={innerAvailability === 'Online' ? 'online' : undefined}>{innerAvailability}</h2>
+                <small>{CONTROLLER_ID}</small>
+              </div>
+              <div className="stat-card">
+                <p>Outer Nodes</p>
+                <h2 className={outerOnline ? 'online' : undefined}>
+                  {outerNodes.length ? outerOnline + ' of ' + outerNodes.length + ' online' : 'Awaiting first telemetry'}
+                </h2>
+                <small>Hardware nodes seen this session</small>
+              </div>
+            </SensorMetrics>
             <div className="monitoring-grid">
-              <div className="panel acceleration-panel">
-                <div className="panel-header">
-                  <div>
-                    <h3>Acceleration Monitoring</h3>
-                    <p>Three-axis sensor measurements</p>
-                  </div>
-                  <span className="live-tag">● DEMO</span>
-                </div>
-
-                <div className="chart-placeholder">
-                  {monitoringChart}
-                </div>
-              </div>
-
-              {earthquakeAlertPanel}
+              {trend}
+              {controllerPanel}
             </div>
-
             <div className="panel history-panel">
               <div className="panel-header">
                 <div>
-                  <h3>Recent Events</h3>
-                  <p>Latest seismic detection records</p>
+                  <h3>Recent Controller Events</h3>
+                  <p>This dashboard session</p>
                 </div>
-                <button
-                  className="history-clear-button"
-                  onClick={() => setActivePage('Event History')}
-                >
+                <button className="history-clear-button" type="button" onClick={() => setActivePage('Event History')}>
                   View All
                 </button>
               </div>
-
-              {events.length > 0 ? (
-                <div className="event-table-wrapper">
-                  <table className="event-table">
-                    <thead>
-                      <tr>
-                        <th>Timestamp</th>
-                        <th>Alert Level</th>
-                        <th>PGA</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {events.slice(0, 5).map((event) => (
-                        <tr key={event.id}>
-                          <td>{event.timestamp}</td>
-                          <td>
-                            <span className={`event-badge ${event.level.toLowerCase()}`}>
-                              {event.level}
-                            </span>
-                          </td>
-                          <td>{formatValue(event.pga)} g</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : (
-                <div className="empty-history">
-                  No seismic events recorded.
-                </div>
-              )}
+              <ControllerEventTable events={events.slice(0, 5)} compact />
             </div>
           </>
         )
@@ -701,51 +246,20 @@ function App() {
             <div className="welcome">
               <div>
                 <h2>Seismic Monitoring</h2>
-                <p>Detailed ground acceleration measurements</p>
-              </div>
-              <span className="demo-tag">DEMO DATA</span>
-            </div>
-
-            <div className="stats-grid">
-              {[
-                { label: 'CURRENT PGA', value: formatValue(sensorReading.pga), unit: 'g', description: 'Combined X, Y, Z reading' },
-                { label: 'PEAK PGA', value: formatValue(sensorReading.peakPga), unit: 'g', description: 'Highest reading this session' },
-                { label: 'ALERT LEVEL', value: alertState.level, unit: '', description: 'Confirmed system condition' },
-                { label: 'LAST UPDATE', value: sensorReading.time, unit: '', description: 'Latest packet received' },
-              ].map(({ label, value, unit, description }) => (
-                <div className="stat-card" key={label}>
-                  <p>{label}</p>
-                  <h2>{value} {unit && <span>{unit}</span>}</h2>
-                  <small>{description}</small>
-                </div>
-              ))}
-            </div>
-
-            <div className="panel acceleration-panel">
-              <div className="panel-header">
-                <div>
-                  <h3>Three-Axis Acceleration</h3>
-                  <p>Continuous seismic sensor measurements</p>
-                </div>
-                <span className="live-tag">● DEMO</span>
-              </div>
-
-              <div className="chart-placeholder">
-                {monitoringChart}
+                <p>Received acceleration measurements by node and source</p>
               </div>
             </div>
-
-            {earthquakeAlertPanel}
-
+            <SensorMetrics selected={selected} />
+            {trend}
+            {controllerPanel}
             <div className="panel history-panel">
               <h3>Measurement Information</h3>
               <div className="empty-history">
-                <p>Monitoring data is currently simulated.</p>
-                <p>Latest measurement: {sensorReading.time}</p>
+                <p>Nominal sensor sampling is 100 Hz (10 ms). The Inner Node sends telemetry at approximately 1 Hz and each Outer Node at approximately 0.2 Hz.</p>
+                <p>The charts show sparse telemetry trends. Hardware PGA is a firmware-reported proxy.</p>
               </div>
             </div>
-
-            <SimulationTestMode onTest={handleSimulationTest} />
+            <SimulationTestMode thresholds={settings} />
           </>
         )
 
@@ -753,7 +267,7 @@ function App() {
         return (
           <SeismicMap
             locations={settings.nodes}
-            telemetry={nodeTelemetry}
+            telemetry={hardwareNodes}
             staleSeconds={settings.staleSeconds}
           />
         )
@@ -762,7 +276,7 @@ function App() {
         return <>{nodeStatusPage}<TelemetryHistory /></>
 
       case 'Event History':
-        return eventHistoryPage
+        return <ControllerHistory events={events} onClear={clearEvents} />
 
       case 'System Settings':
         return (
@@ -790,7 +304,7 @@ function App() {
           />
           <div className="brand-copy">
             <h2>{settings.systemName}</h2>
-            <span>EARTHQUAKE WARNING</span>
+            <span>PROTOTYPE MONITORING</span>
           </div>
         </div>
 
@@ -850,9 +364,9 @@ function App() {
             <p>{settings.projectName}{settings.location && ` ? ${settings.location}`}</p>
           </div>
 
-          <div className="system-status">
-            <span className="status-dot"></span>
-            SYSTEM LINK · {connectionStatus}
+          <div className={`system-status ${connectionStatus.toLowerCase()}`}>
+            <span className="status-dot" aria-hidden="true" />
+            WEBSOCKET · {connectionStatus}
           </div>
         </header>
 

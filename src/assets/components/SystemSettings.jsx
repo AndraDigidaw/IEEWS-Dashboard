@@ -6,12 +6,12 @@ const fields = [
   ['systemName', 'System name', 'text', 40],
   ['projectName', 'Project name', 'text', 100],
   ['location', 'Site name', 'text', 100],
-  ['staleSeconds', 'Mark telemetry stale after (seconds)', 'number'],
+  ['staleSeconds', 'Other nodes stale after (controller uses 15 sec)', 'number'],
   ['weakRssi', 'Flag RSSI below (dBm)', 'number'],
   ['lowDelivery', 'Flag delivery below (%)', 'number'],
-  ['elevated', 'Dashboard elevated PGA (g)', 'number'],
-  ['warning', 'Dashboard warning PGA (g)', 'number'],
-  ['critical', 'Dashboard critical PGA (g)', 'number'],
+  ['elevated', 'Simulation and legacy elevated PGA (g)', 'number'],
+  ['warning', 'Simulation and legacy warning PGA (g)', 'number'],
+  ['critical', 'Simulation and legacy critical PGA (g)', 'number'],
   ['retentionDays', 'History retention in days (0 keeps all)', 'number'],
 ]
 const number = (value) => String(value).trim() === '' ? NaN : Number(value)

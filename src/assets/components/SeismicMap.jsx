@@ -4,6 +4,7 @@ import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import './SeismicMap.css'
 import { telemetryStatus } from '../../../shared/dashboardSettings'
+import { CONTROLLER_ID, CONTROLLER_STALE_SECONDS, formatNumber } from '../telemetry'
 
 const icons = Object.fromEntries([
   ['INNER', '#3b82f6'],
@@ -39,7 +40,8 @@ export default function SeismicMap({ locations, telemetry, staleSeconds }) {
             <FitLocations locations={locations} />
             {locations.map((node) => {
               const reading = telemetry[node.id]
-              const status = telemetryStatus(reading?.received_at, staleSeconds, node.expectedSeconds)
+              const timeout = node.id === CONTROLLER_ID ? CONTROLLER_STALE_SECONDS : staleSeconds
+              const status = telemetryStatus(reading?.received_at, timeout, node.expectedSeconds)
               return (
                 <Marker key={node.id} position={[node.lat, node.lng]} icon={icons[node.role]} title={node.name || node.id}>
                   <Popup>
@@ -47,7 +49,7 @@ export default function SeismicMap({ locations, telemetry, staleSeconds }) {
                     <div>{node.id} · {node.role}</div>
                     <div>{node.lat}, {node.lng}</div>
                     <div>{status}</div>
-                    {reading?.seismic && <div>Last PGA: {reading.seismic.pga_g.toFixed(3)} g</div>}
+                    <div>Firmware PGA proxy · {formatNumber(reading?.pga, 'g')}</div>
                   </Popup>
                 </Marker>
               )

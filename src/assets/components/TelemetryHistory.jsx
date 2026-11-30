@@ -57,7 +57,7 @@ export default function TelemetryHistory() {
             <thead>
               <tr>
                 <th>Received</th><th>Node</th><th>Source</th>
-                <th>X / Y / Z (g)</th><th>PGA (g)</th><th>STA/LTA</th><th>State</th>
+                <th>X / Y / Z (g)</th><th>PGA proxy (g)</th><th>STA/LTA</th><th>Reported state</th>
               </tr>
             </thead>
             <tbody>

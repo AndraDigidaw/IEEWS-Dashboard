@@ -2,7 +2,6 @@ import { useState } from 'react'
 
 import {
   Chart as ChartJS,
-  CategoryScale,
   LinearScale,
   PointElement,
   LineElement,
@@ -11,7 +10,7 @@ import {
 
 import { Line } from 'react-chartjs-2'
 
-ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Tooltip)
+ChartJS.register(LinearScale, PointElement, LineElement, Tooltip)
 
 const STATUS_COLORS = {
   CONNECTED: '#4ade80',
@@ -46,14 +45,21 @@ const buildOptions = (limit) => ({
     legend: { display: false },
     tooltip: {
       callbacks: {
-        label: (ctx) => `${Number(ctx.parsed.y).toFixed(3)} g`,
+        title: ([point]) => new Date(point.parsed.x).toLocaleString(),
+        label: (ctx) => `${ctx.parsed.y.toFixed(3)} g`,
       },
     },
   },
 
   scales: {
     x: {
-      ticks: { color: AXIS_TEXT, maxTicksLimit: 8, maxRotation: 0 },
+      type: 'linear',
+      ticks: {
+        color: AXIS_TEXT,
+        maxTicksLimit: 8,
+        maxRotation: 0,
+        callback: (timestamp) => new Date(timestamp).toLocaleTimeString(),
+      },
       grid: { color: GRID_COLOR },
     },
     y: {
@@ -73,44 +79,32 @@ const buildOptions = (limit) => ({
   },
 })
 
-function AccelerationChart({ history, connectionStatus = 'CONNECTING' }) {
+function AccelerationChart({ points, connectionStatus = 'CONNECTING' }) {
   const [channel, setChannel] = useState('combined')
 
-  if (!history) return null
-
-  // Combined = resultant magnitude of X, Y, Z (the same value the alert
-  // uses). The sign follows the axis with the strongest motion, so the
-  // trace still swings above and below the resting line like a seismograph.
-  const series =
-    channel === 'combined'
-      ? history.x.map((x, i) => {
-          const y = history.y[i]
-          const z = history.z[i]
-          const magnitude = Math.sqrt(x * x + y * y + z * z)
-          const dominant =
-            Math.abs(x) >= Math.abs(y) && Math.abs(x) >= Math.abs(z)
-              ? x
-              : Math.abs(y) >= Math.abs(z)
-                ? y
-                : z
-          return dominant < 0 ? -magnitude : magnitude
-        })
-      : history[channel]
+  // Combined shows the signed resultant for visualization.
+  const series = points.map((point) => {
+    const { timestamp, x, y, z } = point
+    if (channel !== 'combined') return { x: timestamp, y: point[channel] }
+    const axes = [x, y, z]
+    if (!axes.every(Number.isFinite)) return { x: timestamp, y: null }
+    const dominant = axes.reduce((a, b) => Math.abs(b) > Math.abs(a) ? b : a)
+    return { x: timestamp, y: Math.sign(dominant) * Math.hypot(...axes) }
+  })
 
   // Pick the smallest range that fits the strongest sample on screen.
-  const peak = series.reduce((max, v) => Math.max(max, Math.abs(v)), 0)
+  const peak = series.reduce((max, { y }) => y === null ? max : Math.max(max, Math.abs(y)), 0)
   const limit =
     Y_STEPS.find((step) => peak * 1.05 <= step) || Math.ceil(peak * 1.1)
 
   const data = {
-    labels: history.labels,
     datasets: [
       {
         data: series,
         borderColor: INK_COLOR,
         borderWidth: 1.2,
-        pointRadius: 0,
-        tension: 0, // sharp zigzag, like a pen on paper
+        pointRadius: 1.5,
+        showLine: false,
       },
     ],
   }
@@ -159,15 +153,17 @@ function AccelerationChart({ history, connectionStatus = 'CONNECTING' }) {
       </div>
 
       <div
+        className="trend-plot"
         style={{
-          height: '230px',
           width: '100%',
           background: PAPER_COLOR,
           borderRadius: '8px',
           padding: '8px 10px 4px',
         }}
       >
-        <Line data={data} options={buildOptions(limit)} />
+        {series.some(({ y }) => y !== null)
+          ? <Line data={data} options={buildOptions(limit)} aria-label="Acceleration by telemetry receipt time" />
+          : <div className="empty-trend">No acceleration measurements for this channel.</div>}
       </div>
     </div>
   )

@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { simulationLevel } from './assets/telemetry'
 
 const scenarios = [
   {
@@ -31,18 +32,10 @@ const scenarios = [
   },
 ]
 
-function SimulationTestMode({ onTest }) {
+function SimulationTestMode({ thresholds }) {
   const [selectedScenario, setSelectedScenario] = useState(0)
 
   const current = scenarios[selectedScenario]
-
-  const handleScenario = (scenario, index) => {
-    setSelectedScenario(index)
-
-    if (onTest) {
-      onTest(scenario)
-    }
-  }
 
   return (
     <div className="simulation-panel panel">
@@ -62,10 +55,11 @@ function SimulationTestMode({ onTest }) {
           <button
             key={scenario.name}
             type="button"
+            aria-pressed={selectedScenario === index}
             className={`scenario-button ${
               selectedScenario === index ? 'selected' : ''
             }`}
-            onClick={() => handleScenario(scenario, index)}
+            onClick={() => setSelectedScenario(index)}
           >
             {scenario.name}
           </button>
@@ -87,11 +81,12 @@ function SimulationTestMode({ onTest }) {
           Simulated PGA:{' '}
           <strong>{current.pga.toFixed(3)} g</strong>
         </div>
+        <p>Configured threshold result · {simulationLevel(current.pga, thresholds)}</p>
 
       </div>
 
       <p className="simulation-note">
-        Demonstration only. Values are simulated and are not actual sensor readings.
+        Local simulation using synthetic PGA values.
       </p>
 
     </div>
