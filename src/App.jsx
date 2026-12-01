@@ -4,7 +4,6 @@ import './App.css'
 import SimulationTestMode from './SimulationTestMode'
 import SeismicMap from './assets/components/SeismicMap'
 import useSensorStream from './assets/useSensorStream'
-import Performance from './Performance'
 import TelemetryHistory from './assets/components/TelemetryHistory'
 import SystemSettings from './assets/components/SystemSettings'
 import ControllerHistory, { ControllerEventTable } from './assets/components/ControllerHistory'
@@ -21,7 +20,6 @@ const menuItems = [
   { label: 'Seismic Monitoring', icon: '⌁' },
   { label: 'Seismic Map', icon: '⌖' },
   { label: 'Node Status', icon: '▣' },
-  { label: 'Communication & Performance', icon: '~' },
   { label: 'Event History', icon: '◷' },
 ]
 
@@ -277,8 +275,6 @@ function App() {
       case 'Node Status':
         return <>{nodeStatusPage}<TelemetryHistory /></>
 
-      case 'Communication & Performance':
-        return <Performance nodes={hardwareStreams.map(s=>s.latest.node_id)} now={now} settings={settings}/>
       case 'Event History':
         return <ControllerHistory events={events} onClear={clearEvents} />
 

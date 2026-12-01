@@ -43,10 +43,6 @@ export default function useSensorStream(settings, onSettings) {
       ws.onmessage = (message) => {
         try {
           const packet = JSON.parse(message.data)
-          if (packet.type === 'DIAGNOSTIC') {
-            window.dispatchEvent(new CustomEvent('ieews-diagnostic', {detail: packet.data}))
-            return
-          }
           if (packet.type === 'DASHBOARD_SETTINGS') {
             settingsRef.current = packet.data
             onSettings?.(packet.data)

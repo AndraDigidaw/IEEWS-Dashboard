@@ -1,4 +1,3 @@
-import { startRun, stopRun, runs, recordResult, results, linkHistory, linkNodes } from './telemetryStore.js'
 import express from 'express'
 import cors from 'cors'
 import { createServer } from 'http'
@@ -9,7 +8,7 @@ import { DEFAULT_SETTINGS, validateSettings } from '../shared/dashboardSettings.
 const app = express()
 const server = createServer(app)
 
-const PORT = Number(process.env.IEEWS_PORT ?? 3000)
+const PORT = 3000
 
 // Optional shared secret. If IEEWS_TOKEN is set, every POST must send it
 // in the "x-api-key" header. Leave it unset while testing with the simulator.
@@ -110,36 +109,9 @@ function broadcast(packet) {
 }
 
 // Keep reconnect snapshots independent by node and source.
-const integer = (n,min,max) => Number.isInteger(n) && n>=min && n<=max
-app.get('/api/diagnostics', (req,res)=>res.json(runs()))
-app.get('/api/diagnostics/:sid', (req,res)=>res.json(results(Number(req.params.sid))))
-app.get('/api/link-history', (req,res)=>res.json(linkNodes()))
-app.get('/api/link-history/:node', (req,res)=>res.json(linkHistory(req.params.node)))
-app.post('/api/diagnostics', (req,res)=>{
-  const r=req.body
-  if (!integer(r?.sid,1,4294967295) || !integer(r.peer,1,65535) || !integer(r.probes,1,256) ||
-      !integer(r.interval_ms,5000,3600000) || typeof r.environment!=='string' || r.environment.length>160 ||
-      !(r.distance===null || (Number.isFinite(r.distance) && r.distance>=0))) return res.sendStatus(400)
-  try { startRun(r); res.sendStatus(201) } catch { res.status(409).send('Session ID already used or storage unavailable') }
-})
-app.post('/api/diagnostics/:sid/stop',(req,res)=>res.sendStatus(stopRun(Number(req.params.sid))?200:404))
 app.post('/api/telemetry', (req, res) => {
   if (API_TOKEN && req.get('x-api-key') !== API_TOKEN) {
     return res.status(401).json({ status: 'ERROR', message: 'Unauthorized' })
-  }
-  if (req.body?.type === 'diagnostic') {
-    const f=req.body
-    const u32=n=>integer(n,0,4294967295)
-    if (f.source!=='HARDWARE' || f.version!==1 || f.role!=='INNER' || !/^INNER_NODE_[0-9]{1,5}$/.test(f.node_id) ||
-        !integer(f.session,1,4294967295) || !integer(f.peer,1,65535) || !u32(f.boot) || !u32(f.uptime_ms) ||
-        !integer(f.seq,1,256) || !integer(f.acked,0,f.seq) ||
-        !(f.rssi_dbm===null || integer(f.rssi_dbm,-256,-1)) ||
-        !(f.rtt_ms===null ? [f.receiver_boot,f.unique_rx,f.duplicates,f.reordered].every(v=>v===null) :
-          integer(f.rtt_ms,0,1999) && u32(f.receiver_boot) && integer(f.unique_rx,1,f.seq) && u32(f.duplicates) && u32(f.reordered)))
-      return res.sendStatus(400)
-    const frame={...f, received_at:new Date().toISOString()}
-    if (recordResult(frame)) broadcast({type:'DIAGNOSTIC',data:frame})
-    return res.sendStatus(200)
   }
   if (!validTelemetry(req.body)) {
     return res.status(400).json({ status: 'ERROR', message: 'Invalid telemetry frame' })
@@ -293,11 +265,11 @@ wss.on('connection', (ws) => {
 })
 
 // Start backend
-server.listen(PORT, process.env.IEEWS_BIND || '0.0.0.0', () => {
+server.listen(PORT, '0.0.0.0', () => {
   console.log('================================')
   console.log('IEEWS BACKEND RUNNING')
-  console.log(`HTTP:      http://localhost:${server.address().port}`)
-  console.log(`WebSocket: ws://localhost:${server.address().port}`)
+  console.log(`HTTP:      http://localhost:${PORT}`)
+  console.log(`WebSocket: ws://localhost:${PORT}`)
   console.log(API_TOKEN ? 'API token: ENABLED' : 'API token: disabled')
   console.log('================================')
 })
