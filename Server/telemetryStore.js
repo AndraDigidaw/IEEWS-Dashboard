@@ -62,3 +62,41 @@ export function readTelemetry({ nodeId, before, limit }) {
     next_before: rows.length > limit ? records.at(-1).id : null,
   }
 }
+
+db.exec(`CREATE TABLE IF NOT EXISTS diagnostic_runs (
+  sid INTEGER PRIMARY KEY, peer INTEGER NOT NULL, distance REAL, environment TEXT NOT NULL,
+  probes INTEGER NOT NULL, interval_ms INTEGER NOT NULL, started TEXT NOT NULL, stopped TEXT
+);
+CREATE TABLE IF NOT EXISTS diagnostic_results (
+  sid INTEGER, controller TEXT, boot INTEGER, seq INTEGER, payload TEXT NOT NULL,
+  PRIMARY KEY(sid,controller,boot,seq)
+);`)
+export function startRun({sid,peer,distance,environment,probes,interval_ms}) {
+  db.prepare('INSERT INTO diagnostic_runs VALUES(?,?,?,?,?,?,?,NULL)').run(
+    sid,peer,distance,environment,probes,interval_ms,new Date().toISOString())
+}
+export function stopRun(sid) {
+  return db.prepare('UPDATE diagnostic_runs SET stopped=? WHERE sid=? AND stopped IS NULL')
+    .run(new Date().toISOString(),sid).changes
+}
+export function runs() {
+  return db.prepare('SELECT * FROM diagnostic_runs ORDER BY started DESC').all()
+}
+export function recordResult(frame) {
+  return db.prepare(`INSERT OR IGNORE INTO diagnostic_results
+    SELECT sid,?,?,?,? FROM diagnostic_runs WHERE sid=? AND peer=? AND stopped IS NULL`)
+    .run(frame.node_id,frame.boot,frame.seq,JSON.stringify(frame),frame.session,frame.peer).changes
+}
+export function results(sid) {
+  return db.prepare('SELECT payload FROM diagnostic_results WHERE sid=? ORDER BY rowid')
+    .all(sid).map(row=>JSON.parse(row.payload))
+}
+export function linkHistory(node) {
+  const rows=db.prepare(`SELECT payload FROM telemetry WHERE node_id=?
+    AND json_extract(payload,'$.source')='HARDWARE' ORDER BY id DESC LIMIT 500`).all(node)
+  return rows.reverse().map(row=>JSON.parse(row.payload))
+}
+
+export function linkNodes() {
+  return db.prepare("SELECT DISTINCT node_id FROM telemetry WHERE json_extract(payload,'$.source')='HARDWARE' ORDER BY node_id").all().map(row=>row.node_id)
+}
