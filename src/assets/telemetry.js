@@ -1,3 +1,5 @@
+import { isHardwareOuter, packetRssi, recordObservation } from './communication.js'
+
 export const CONTROLLER_ID = 'INNER_NODE_201'
 export const CONTROLLER_STALE_SECONDS = 15
 const MAX_POINTS = 750
@@ -55,6 +57,7 @@ export const initialTelemetry = {
   controller: null,
   lastValidController: null,
   events: [],
+  observation: null,
 }
 
 export function simulationLevel(pga, thresholds) {
@@ -100,6 +103,13 @@ export function receiveTelemetry(previous, frame, thresholds) {
         legacyAlert: frame.legacy ? legacyAlert(stream?.legacyAlert, pga, thresholds) : null,
       },
     },
+  }
+
+  if (isHardwareOuter(frame)) {
+    next.streams[frame.key].rssiPoints = [
+      ...(stream?.rssiPoints ?? []).slice(1 - MAX_POINTS), { x: timestamp, y: packetRssi(frame) },
+    ]
+    next.observation = recordObservation(previous.observation, frame)
   }
 
   if (frame.legacy || frame.source !== 'HARDWARE') return next

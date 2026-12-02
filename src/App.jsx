@@ -4,6 +4,7 @@ import './App.css'
 import SimulationTestMode from './SimulationTestMode'
 import SeismicMap from './assets/components/SeismicMap'
 import useSensorStream from './assets/useSensorStream'
+import CommunicationPerformance from './assets/components/CommunicationPerformance'
 import TelemetryHistory from './assets/components/TelemetryHistory'
 import SystemSettings from './assets/components/SystemSettings'
 import ControllerHistory, { ControllerEventTable } from './assets/components/ControllerHistory'
@@ -20,12 +21,14 @@ const menuItems = [
   { label: 'Seismic Monitoring', icon: '⌁' },
   { label: 'Seismic Map', icon: '⌖' },
   { label: 'Node Status', icon: '▣' },
+  { label: 'Communication & Performance', icon: '~' },
   { label: 'Event History', icon: '◷' },
 ]
 
 
 function App() {
   const [activePage, setActivePage] = useState('Overview')
+  const [communicationNode, setCommunicationNode] = useState('')
   const [selectedKey, setSelectedKey] = useState('')
   const [now, setStatusClock] = useState(Date.now)
 
@@ -63,7 +66,7 @@ function App() {
 
 
   const {
-    streams, hardwareNodes, controller, lastValidController, events, connectionStatus, clearEvents,
+    streams, hardwareNodes, controller, lastValidController, events, connectionStatus, clearEvents, observation, startRecording, stopRecording,
   } = useSensorStream(settings, applySettings)
   const availableStreams = Object.values(streams)
   const hardwareStreams = availableStreams.filter(({ latest }) => !latest.legacy && latest.source === 'HARDWARE')
@@ -274,6 +277,23 @@ function App() {
 
       case 'Node Status':
         return <>{nodeStatusPage}<TelemetryHistory /></>
+
+      case 'Communication & Performance':
+        return (
+          <>
+            <CommunicationPerformance streams={hardwareStreams} settings={settings} now={now}
+              connectionStatus={connectionStatus} observation={observation} selectedId={communicationNode}
+              onSelect={(id) => {
+                stopRecording('The selected Outer node changed.')
+                setCommunicationNode(id)
+              }}
+              onStart={(id, staleSeconds) => {
+                setCommunicationNode(id)
+                startRecording(id, staleSeconds)
+              }} onStop={stopRecording} />
+            {controllerPanel}
+          </>
+        )
 
       case 'Event History':
         return <ControllerHistory events={events} onClear={clearEvents} />

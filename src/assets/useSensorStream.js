@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
+import { startObservation, stopObservation } from './communication'
 import { initialTelemetry, normalizeTelemetry, receiveTelemetry } from './telemetry'
 
 const WS_URL =
@@ -71,6 +72,11 @@ export default function useSensorStream(settings, onSettings) {
 
       ws.onclose = () => {
         if (closedByUs) return
+        const disconnectedAt = Date.now()
+        setTelemetry((previous) => ({
+          ...previous,
+          observation: stopObservation(previous.observation, disconnectedAt, 'The dashboard lost its live connection.'),
+        }))
         setConnectionStatus('DISCONNECTED')
         const delay = Math.min(1000 * 2 ** attempt, MAX_BACKOFF_MS)
         attempt += 1
@@ -91,5 +97,22 @@ export default function useSensorStream(settings, onSettings) {
     setTelemetry((previous) => ({ ...previous, events: [] }))
   }
 
-  return { ...telemetry, connectionStatus, clearEvents }
+  function startRecording(nodeId, staleSeconds) {
+    const startedAt = Date.now()
+    setTelemetry((previous) => {
+      const latest = previous.hardwareNodes[nodeId]
+      const fresh = latest && startedAt - latest.timestamp < staleSeconds * 1000
+      return { ...previous, observation: startObservation(nodeId, fresh ? latest : null, startedAt) }
+    })
+  }
+
+  function stopRecording(issue) {
+    const stoppedAt = Date.now()
+    setTelemetry((previous) => ({
+      ...previous,
+      observation: stopObservation(previous.observation, stoppedAt, issue),
+    }))
+  }
+
+  return { ...telemetry, connectionStatus, clearEvents, startRecording, stopRecording }
 }
